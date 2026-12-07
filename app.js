@@ -9,7 +9,7 @@ import { findTransferPairs } from './lib/transfers.js';
 import { budgetMonth, bucketState } from './lib/buckets.js';
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
 import { balances, byOwner, pacing, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
-import { projectReport } from './lib/projects.js';
+import { projectReport, projectCurrency } from './lib/projects.js';
 import { PEOPLE, SCOPES } from './lib/seed.js';
 import * as store from './lib/store.js';
 
@@ -171,7 +171,7 @@ function overview() {
   </div>
   <div class="m-top-gap">
     <section class="t-panel"><div class="t-panel-head"><h2>Projects</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">All projects</a></div>
-      ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paid)}${r.estimate ? ` of ${gbpStr(r.estimate)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'accent'})"></span></div></div>`).join('') + '<p class="t-xs t-faint">Paid so far against the estimate, in pounds.</p>' : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
+      ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paidGBP)}${r.estimate ? ` of ${gbpStr(r.estimateGBP)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'accent'})"></span></div></div>`).join('') + `<p class="t-xs t-faint">Paid so far against the estimate, in pounds${proj.some((r) => r.currency !== 'GBP') ? '; euro estimates at today’s rate' : ''}.</p>` : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
   </div>`;
 }
 after.overview = () => { const el = $('#pace'); if (el) drawPace(el); };
@@ -508,13 +508,16 @@ function projectsPage(kind) {
   // Renovations count what is on the go; Family counts everything, finished
   // trips included, so the year's trips and university costs add up.
   const live = fam ? reps : reps.filter((r) => !r.project.done);
-  const totE = live.reduce((s, r) => s + r.estimate, 0), totP = live.reduce((s, r) => s + r.paid, 0);
+  // Totals across projects are in pounds: euro estimates at today's rate,
+  // payments at the rate on the day.
+  const totE = live.reduce((s, r) => s + r.estimateGBP, 0), totP = live.reduce((s, r) => s + r.paidGBP, 0);
+  const anyEuro = live.some((r) => r.currency !== 'GBP');
   const year = todayISO().slice(0, 4);
   return appbar(fam ? 'Family' : 'Projects', `<button class="t-btn t-btn-primary" data-act="new-project" data-kind="${kind}">${icon('plus')}${fam ? 'Add a trip or course' : 'Add a project'}</button>`) + `
   ${fam ? '<p class="t-small t-muted" style="margin-bottom:var(--s4)">Trips and the children’s university costs, each itemised with its own total. House renovations are on Projects.</p>' : ''}
   <div class="t-grid t-3">
     <section class="t-panel t-hero"><span class="t-label">Paid so far</span><span class="t-value">${gbpStr(totP)}</span><span class="t-sub">${fam ? `Across ${live.length} trip${live.length === 1 ? '' : 's'} and course${live.length === 1 ? '' : 's'}.` : `Across ${live.length} project${live.length === 1 ? '' : 's'} on the go.`}</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Estimated</span><span class="t-value">${gbpStr(totE)}</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Estimated</span><span class="t-value">${gbpStr(totE)}</span>${anyEuro ? '<span class="t-xs t-faint">Euro projects at today’s rate.</span>' : ''}</section>
     <section class="t-panel t-stat"><span class="t-small t-muted">${totP > totE && totE ? 'Over the estimate by' : 'Still to pay'}</span><span class="t-value ${totP > totE && totE ? 't-over' : ''}">${totE ? gbpStr(Math.abs(totE - totP)) : '–'}</span>${totE ? '' : '<span class="t-xs t-faint">Add estimates to see what is left.</span>'}</section>
   </div>
   ${reps.length ? '' : `<section class="t-panel t-empty m-top-gap"><h3>Nothing here yet</h3><p>${fam ? 'Add a trip or a university course, then tag its bank lines with it when you review them.' : 'Add a project, then tag its bank lines with it when you review them.'}</p></section>`}
@@ -522,34 +525,39 @@ function projectsPage(kind) {
   <div class="m-proj m-top-gap">${reps.map(projectPanel).join('')}</div>`;
 }
 function projectPanel(r) {
-  const p = r.project, items = p.items || [];
+  const p = r.project, items = p.items || [], cur = r.currency;
+  // A project's own figures are in its own currency; a euro project shows
+  // pounds beneath its headline figures (estimate at today's rate, paid as it cost).
+  const pStr = (m) => fmt(m, cur);
+  const under = (g) => cur === 'GBP' || g == null ? '' : `<span class="t-xs t-faint">≈ ${gbpStr(g)}</span>`;
   const leftLabel = r.state === 'over' ? 'Over by' : 'Left';
   const itemOpts = (sel) => `<option value="">No item</option>` + items.map((i) => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)}</option>`).join('');
   return `<section class="t-panel" id="proj-${p.id}"><div class="t-panel-head"><div><h2>${esc(p.name)}${p.done ? ' <span class="t-tag t-ok">Finished</span>' : ''}</h2>${p.note ? `<p class="t-small t-muted">${esc(p.note)}</p>` : ''}</div>
       <div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="edit-project" data-id="${p.id}">Edit estimate</button><button class="t-btn t-btn-quiet t-btn-sm" data-act="new-payment" data-id="${p.id}">${icon('plus')}Add a payment</button></div></div>
-    <div class="m-split"><div class="t-stat"><span class="t-small t-muted">Estimate</span><span class="t-value">${r.estimate ? gbpStr(r.estimate) : '–'}</span></div><div class="t-stat"><span class="t-small t-muted">Paid</span><span class="t-value">${gbpStr(r.paid)}</span></div><div class="t-stat"><span class="t-small t-muted">${leftLabel}</span><span class="t-value ${r.state === 'over' ? 't-over' : ''}">${r.estimate ? gbpStr(Math.abs(r.left)) : '–'}</span></div></div>
+    <div class="m-split"><div class="t-stat"><span class="t-small t-muted">Estimate</span><span class="t-value">${r.estimate ? pStr(r.estimate) : '–'}</span>${r.estimate ? under(r.estimateGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">Paid</span><span class="t-value">${pStr(r.paid)}</span>${r.paid ? under(r.paidGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">${leftLabel}</span><span class="t-value ${r.state === 'over' ? 't-over' : ''}">${r.estimate ? pStr(Math.abs(r.left)) : '–'}</span></div></div>
     ${r.estimate ? `<div class="t-meter m-top-gap" data-state="${r.state}" role="img" aria-label="${Math.round((r.share || 0) * 100)}% of the estimate paid"><span style="width:${Math.min(100, (r.share || 0) * 100)}%"></span></div>` : p.done ? '' : `<div class="t-notice m-top-gap">${icon('info')}<span>No estimate yet. “Edit estimate” to list what it needs and what you think each part will cost.</span></div>`}
     ${items.length ? `<div class="t-table-wrap m-top-gap"><table class="t-table"><thead><tr><th>Item</th><th class="t-r">Estimate</th><th class="t-r">Paid</th><th class="t-r">Left</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(x.item.name)}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? gbpStr(x.estimate) : '–'}</td><td class="t-r t-num">${gbpStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${gbpStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
-      ${r.unplanned ? `<tr><td>Not linked to an item<div class="t-xs t-faint">Pick the item in Payments below.</div></td><td class="t-r t-num">–</td><td class="t-r t-num">${gbpStr(r.unplanned)}</td><td class="t-r">–</td></tr>` : ''}
-    </tbody><tfoot><tr><td>Total</td><td class="t-r t-num">${gbpStr(r.estimate)}</td><td class="t-r t-num">${gbpStr(r.paid)}</td><td class="t-r t-num">${r.estimate ? (r.left < 0 ? 'Over ' : '') + gbpStr(Math.abs(r.left)) : '–'}</td></tr></tfoot></table></div>` : ''}
+      ${r.rows.map((x) => `<tr><td>${esc(x.item.name)}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? pStr(x.estimate) : '–'}</td><td class="t-r t-num">${pStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${pStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
+      ${r.unplanned ? `<tr><td>Not linked to an item<div class="t-xs t-faint">Pick the item in Payments below.</div></td><td class="t-r t-num">–</td><td class="t-r t-num">${pStr(r.unplanned)}</td><td class="t-r">–</td></tr>` : ''}
+    </tbody><tfoot><tr><td>Total</td><td class="t-r t-num">${pStr(r.estimate)}</td><td class="t-r t-num">${pStr(r.paid)}</td><td class="t-r t-num">${r.estimate ? (r.left < 0 ? 'Over ' : '') + pStr(Math.abs(r.left)) : '–'}</td></tr></tfoot></table></div>` : ''}
     <details class="m-top-gap" ${r.lines.length && r.lines.length <= 6 ? 'open' : ''}><summary class="t-small"><strong>Payments (${r.lines.length})</strong></summary>
       ${r.lines.length ? `<ul class="t-list">${r.lines.map((l) => `<li class="t-row m-pay-row"><div><div class="t-main-line">${esc(l.payee)}</div><div class="t-meta">${longDate(l.date)} · ${l.source === 'bank' ? 'Bank line' : 'Paid elsewhere'}${l.note && l.source === 'bank' ? ' · ' + esc(l.note) : ''}</div></div>
         ${items.length ? `<select class="t-select" aria-label="Item this paid for" data-pitem="${p.id}" ${l.source === 'bank' ? `data-txn="${l.txn_id}" data-part="${l.part ?? ''}"` : `data-pay="${l.id}"`}>${itemOpts(l.item_id)}</select>` : ''}
         <div class="t-actions">${amt(-l.amount, l.currency, l.date)}${l.source === 'manual' ? `<button class="t-icon-btn" data-act="del-payment" data-id="${p.id}" data-pay="${l.id}" aria-label="Remove this payment">${icon('trash')}</button>` : ''}</div></li>`).join('')}</ul>` : '<p class="t-muted t-small">Nothing paid yet.</p>'}
     </details></section>`;
 }
-const pItemRow = (it = {}) => `<div class="m-pline" data-pi="${it.id || ''}"><input class="t-input" data-p="name" placeholder="What, e.g. Units and worktop" value="${esc(it.name || '')}" aria-label="Item"><input class="t-input t-num" data-p="estimate" inputmode="decimal" placeholder="0.00" value="${it.estimate ? (it.estimate / 100).toFixed(2) : ''}" aria-label="Estimate in pounds"><button class="t-icon-btn" data-act="del-pitem" aria-label="Remove this item">${icon('trash')}</button></div>`;
+const pItemRow = (it = {}) => `<div class="m-pline" data-pi="${it.id || ''}"><input class="t-input" data-p="name" placeholder="What, e.g. Units and worktop" value="${esc(it.name || '')}" aria-label="Item"><input class="t-input t-num" data-p="estimate" inputmode="decimal" placeholder="0.00" value="${it.estimate ? (it.estimate / 100).toFixed(2) : ''}" aria-label="Estimate"><button class="t-icon-btn" data-act="del-pitem" aria-label="Remove this item">${icon('trash')}</button></div>`;
 function projectSheet(id, kind = 'renovation') {
   const p = id ? L.projects.find((x) => x.id === id) : { name: '', note: '', items: [], done: false, kind };
   sheet(id ? `${esc(p.name)}: estimate` : (kind === 'family' ? 'Add a trip or course' : 'Add a project'), `<div class="t-form">
     <label class="t-field"><span>Name</span><input class="t-input" id="p-name" value="${esc(p.name)}"></label>
     <label class="t-field"><span>Note</span><input class="t-input" id="p-note" value="${esc(p.note || '')}"></label>
-    <div class="t-field"><span>What it needs, and what you think each part will cost (pounds)</span><div class="m-lines" id="pitems">${(p.items?.length ? p.items : [{}]).map(pItemRow).join('')}</div>
+    <label class="t-field"><span>Currency</span><select class="t-select" id="p-cur">${['GBP', 'EUR'].map((c) => `<option value="${c}" ${projectCurrency(p) === c ? 'selected' : ''}>${c === 'GBP' ? 'Pounds' : 'Euros'}</option>`).join('')}</select><span class="t-help">Estimates are in this currency. Payments in the other one are converted at the rate on the day.</span></label>
+    <div class="t-field"><span>What it needs, and what you think each part will cost</span><div class="m-lines" id="pitems">${(p.items?.length ? p.items : [{}]).map(pItemRow).join('')}</div>
       <div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="add-pitem">${icon('plus')}Add an item</button><span class="t-help" id="p-total"></span></div></div>
     ${id ? `<label class="t-check"><input type="checkbox" id="p-done" ${p.done ? 'checked' : ''}>Finished (kept, but off the overview)</label>` : ''}
     <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-project" data-id="${id || ''}" data-kind="${p.kind || 'renovation'}">Save</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button></div></div>`);
-  const total = () => { if (!$('#p-total')) return; const t = [...document.querySelectorAll('#pitems [data-p=estimate]')].reduce((s, el) => s + (parseAmount(el.value) || 0), 0); $('#p-total').textContent = `Estimate ${gbpStr(t)}`; };
+  const total = () => { if (!$('#p-total')) return; const t = [...document.querySelectorAll('#pitems [data-p=estimate]')].reduce((s, el) => s + (parseAmount(el.value) || 0), 0); $('#p-total').textContent = `Estimate ${fmt(t, $('#p-cur')?.value || 'GBP')}`; };
   $('#sheet').addEventListener('input', total); total();
 }
 function saveProject(id, kind = 'renovation') {
@@ -557,6 +565,7 @@ function saveProject(id, kind = 'renovation') {
   const p = id ? L.projects.find((x) => x.id === id) : { id: 'p-' + uid().slice(0, 8), started: todayISO(), budget: null, payments: [], ...(kind === 'family' ? { kind } : {}) };
   const was = id ? JSON.parse(JSON.stringify(p)) : null;
   p.name = name; p.note = $('#p-note').value.trim(); p.done = !!$('#p-done')?.checked;
+  const cur = $('#p-cur')?.value || 'GBP'; if (cur === 'GBP') delete p.currency; else p.currency = cur;
   p.items = [...document.querySelectorAll('#pitems .m-pline')].map((r) => ({ id: r.dataset.pi || 'i-' + uid().slice(0, 8), name: r.querySelector('[data-p=name]').value.trim(), estimate: parseAmount(r.querySelector('[data-p=estimate]').value) || 0 }))
     .filter((i) => i.name || i.estimate).map((i) => ({ ...i, name: i.name || 'Unnamed', note: (was?.items || []).find((o) => o.id === i.id)?.note || '' }));
   if (!id) L.projects.push(p);
@@ -567,7 +576,7 @@ function paymentSheet(pid) {
   const p = L.projects.find((x) => x.id === pid);
   sheet(`${esc(p.name)}: add a payment`, `<div class="t-form"><p class="t-small t-muted">For costs paid another way: cash, a card or account not brought in here. Bank lines already here are tagged with the project instead.</p>
     <div class="t-form t-2"><label class="t-field"><span>Date</span><input class="t-input" type="date" id="pay-date" value="${todayISO()}"></label><label class="t-field"><span>Amount</span><input class="t-input t-num" id="pay-amount" inputmode="decimal" placeholder="0.00"></label>
-    <label class="t-field"><span>Currency</span><select class="t-select" id="pay-cur"><option>GBP</option><option>EUR</option></select></label>
+    <label class="t-field"><span>Currency</span><select class="t-select" id="pay-cur">${['GBP', 'EUR'].map((c) => `<option ${projectCurrency(p) === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
     <label class="t-field"><span>Item</span><select class="t-select" id="pay-item"><option value="">No item</option>${(p.items || []).map((i) => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label></div>
     <label class="t-field"><span>What and who</span><input class="t-input" id="pay-note" placeholder="Electrician, cash"></label>
     <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-payment" data-id="${pid}">Save</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button></div></div>`);
