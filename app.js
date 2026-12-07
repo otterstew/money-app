@@ -9,7 +9,7 @@ import { findTransferPairs } from './lib/transfers.js';
 import { budgetMonth, bucketState } from './lib/buckets.js';
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
 import { balances, byOwner, pacing, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
-import { projectReport, projectCurrency } from './lib/projects.js';
+import { projectReport, projectCurrency, upsertItem, removeItem } from './lib/projects.js';
 import { PEOPLE, SCOPES } from './lib/seed.js';
 import * as store from './lib/store.js';
 
@@ -256,7 +256,7 @@ function budget() {
     <section class="t-panel t-stat"><span class="t-small t-muted">Assigned this month</span><span class="t-value">${gbpStr(b.assigned)}</span><span class="t-small t-muted">Income ${gbpStr(b.income)}</span></section>
     <section class="t-panel t-stat"><span class="t-small t-muted">Spent this month</span><span class="t-value">${gbpStr(-b.spent)}</span><span class="t-small ${b.overspent.length ? 't-over' : 't-muted'}">${b.overspent.length ? `${b.overspent.length} bucket${b.overspent.length === 1 ? '' : 's'} overspent` : 'Nothing overspent'}</span></section>
   </div>
-  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>${monthName(ui.month)}</h2><button class="t-btn t-btn-secondary t-btn-sm" data-act="copy-last">Assign same as last month</button></div>
+  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>${monthName(ui.month)}</h2><div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="add-bucket">${icon('plus')}Add a bucket</button><button class="t-btn t-btn-secondary t-btn-sm" data-act="copy-last">Assign same as last month</button></div></div>
   <div class="t-table-wrap"><table class="t-table"><thead><tr><th>Bucket</th><th class="t-r">Assigned</th><th class="t-r">Spent</th><th class="t-r">Available</th></tr></thead><tbody>
   ${Object.entries(groups).map(([g, rs]) => `<tr class="t-group"><td>${esc(g)}</td><td class="t-r t-num">${gbpStr(total(rs, 'assigned'))}</td><td class="t-r t-num">${gbpStr(-total(rs, 'activity'))}</td><td class="t-r t-num">${gbpStr(total(rs, 'available'))}</td></tr>` + rs.map((r) => `<tr><td>${esc(r.bucket.name)}${r.bucket.target ? `<div class="t-xs t-faint">Target ${gbpStr(r.bucket.target)} a month</div>` : ''}</td>
     <td class="t-r"><input class="t-input t-num m-assign" inputmode="decimal" aria-label="Assigned to ${esc(r.bucket.name)}" data-assign="${r.bucket.id}" value="${r.assigned ? (r.assigned / 100).toFixed(2) : ''}" placeholder="0.00"></td>
@@ -533,11 +533,11 @@ function projectPanel(r) {
   const leftLabel = r.state === 'over' ? 'Over by' : 'Left';
   const itemOpts = (sel) => `<option value="">No item</option>` + items.map((i) => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)}</option>`).join('');
   return `<section class="t-panel" id="proj-${p.id}"><div class="t-panel-head"><div><h2>${esc(p.name)}${p.done ? ' <span class="t-tag t-ok">Finished</span>' : ''}</h2>${p.note ? `<p class="t-small t-muted">${esc(p.note)}</p>` : ''}</div>
-      <div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="edit-project" data-id="${p.id}">Edit estimate</button><button class="t-btn t-btn-quiet t-btn-sm" data-act="new-payment" data-id="${p.id}">${icon('plus')}Add a payment</button></div></div>
+      <div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="new-item" data-id="${p.id}">${icon('plus')}Add an item</button><button class="t-btn t-btn-quiet t-btn-sm" data-act="edit-project" data-id="${p.id}">Edit estimate</button><button class="t-btn t-btn-quiet t-btn-sm" data-act="new-payment" data-id="${p.id}">${icon('plus')}Add a payment</button></div></div>
     <div class="m-split"><div class="t-stat"><span class="t-small t-muted">Estimate</span><span class="t-value">${r.estimate ? pStr(r.estimate) : '–'}</span>${r.estimate ? under(r.estimateGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">Paid</span><span class="t-value">${pStr(r.paid)}</span>${r.paid ? under(r.paidGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">${leftLabel}</span><span class="t-value ${r.state === 'over' ? 't-over' : ''}">${r.estimate ? pStr(Math.abs(r.left)) : '–'}</span></div></div>
-    ${r.estimate ? `<div class="t-meter m-top-gap" data-state="${r.state}" role="img" aria-label="${Math.round((r.share || 0) * 100)}% of the estimate paid"><span style="width:${Math.min(100, (r.share || 0) * 100)}%"></span></div>` : p.done ? '' : `<div class="t-notice m-top-gap">${icon('info')}<span>No estimate yet. “Edit estimate” to list what it needs and what you think each part will cost.</span></div>`}
+    ${r.estimate ? `<div class="t-meter m-top-gap" data-state="${r.state}" role="img" aria-label="${Math.round((r.share || 0) * 100)}% of the estimate paid"><span style="width:${Math.min(100, (r.share || 0) * 100)}%"></span></div>` : p.done ? '' : `<div class="t-notice m-top-gap">${icon('info')}<span>No estimate yet. “Add an item” for each thing it needs and what you think it will cost.</span></div>`}
     ${items.length ? `<div class="t-table-wrap m-top-gap"><table class="t-table"><thead><tr><th>Item</th><th class="t-r">Estimate</th><th class="t-r">Paid</th><th class="t-r">Left</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr><td>${esc(x.item.name)}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? pStr(x.estimate) : '–'}</td><td class="t-r t-num">${pStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${pStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
+      ${r.rows.map((x) => `<tr class="m-item-row" data-act="edit-item" data-id="${p.id}" data-item="${x.item.id}" tabindex="0" title="Change or remove this item"><td>${esc(x.item.name)}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? pStr(x.estimate) : '–'}</td><td class="t-r t-num">${pStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${pStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
       ${r.unplanned ? `<tr><td>Not linked to an item<div class="t-xs t-faint">Pick the item in Payments below.</div></td><td class="t-r t-num">–</td><td class="t-r t-num">${pStr(r.unplanned)}</td><td class="t-r">–</td></tr>` : ''}
     </tbody><tfoot><tr><td>Total</td><td class="t-r t-num">${pStr(r.estimate)}</td><td class="t-r t-num">${pStr(r.paid)}</td><td class="t-r t-num">${r.estimate ? (r.left < 0 ? 'Over ' : '') + pStr(Math.abs(r.left)) : '–'}</td></tr></tfoot></table></div>` : ''}
     <details class="m-top-gap" ${r.lines.length && r.lines.length <= 6 ? 'open' : ''}><summary class="t-small"><strong>Payments (${r.lines.length})</strong></summary>
@@ -571,6 +571,48 @@ function saveProject(id, kind = 'renovation') {
   if (!id) L.projects.push(p);
   closeSheet();
   commit({ projects: { upsert: [p] } }, id ? 'Estimate saved' : 'Project added', was ? () => { Object.assign(p, was); commit({ projects: { upsert: [p] } }, 'Put back'); } : null);
+}
+// One item, added or changed by hand from the project's own panel (7 Dec 2026).
+function itemSheet(pid, iid) {
+  const p = L.projects.find((x) => x.id === pid), it = iid ? (p.items || []).find((x) => x.id === iid) : null, cur = projectCurrency(p);
+  const linked = it ? projectReport(p, L.txns, fxo()).lines.filter((l) => l.item_id === iid).length : 0;
+  sheet(it ? `${esc(p.name)}: ${esc(it.name)}` : `${esc(p.name)}: add an item`, `<div class="t-form">
+    <label class="t-field"><span>What it is</span><input class="t-input" id="it-name" placeholder="e.g. Units and worktop" value="${esc(it?.name || '')}"></label>
+    <label class="t-field"><span>Estimate, in ${cur === 'GBP' ? 'pounds' : 'euros'}</span><input class="t-input t-num" id="it-est" inputmode="decimal" placeholder="0.00" value="${it?.estimate ? (it.estimate / 100).toFixed(2) : ''}"><span class="t-help">Leave it empty if you don’t know yet.</span></label>
+    <label class="t-field"><span>Note</span><input class="t-input" id="it-note" value="${esc(it?.note || '')}"></label>
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-item" data-id="${pid}" data-item="${iid || ''}">${it ? 'Save' : 'Add'}</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button>
+      ${it ? `<button class="t-btn t-btn-quiet" data-act="del-item" data-id="${pid}" data-item="${iid}" data-linked="${linked}">${icon('trash')}Remove</button>` : ''}</div></div>`);
+}
+function saveItem(pid, iid) {
+  const p = L.projects.find((x) => x.id === pid);
+  const name = $('#it-name').value.trim(); if (!name) { toast('An item needs a name.'); return; }
+  const raw = $('#it-est').value.trim(), est = raw ? parseAmount(raw) : 0;
+  if (raw && est == null) { toast('That estimate isn’t a number.'); return; }
+  const was = JSON.parse(JSON.stringify(p));
+  upsertItem(p, { id: iid || 'i-' + uid().slice(0, 8), name, estimate: est || 0, note: $('#it-note').value.trim() });
+  closeSheet();
+  commit({ projects: { upsert: [p] } }, iid ? 'Item saved' : 'Item added', () => { Object.assign(p, was); commit({ projects: { upsert: [p] } }, 'Put back'); });
+}
+function deleteItem(pid, iid, linked) {
+  const p = L.projects.find((x) => x.id === pid), it = (p.items || []).find((x) => x.id === iid);
+  if (!confirm(`Remove “${it.name}”?${linked ? ` Its ${linked} payment${linked === 1 ? '' : 's'} stay in the project, as not linked to an item.` : ''}`)) return;
+  const changed = removeItem(p, iid, L.txns);
+  closeSheet();
+  commit({ projects: { upsert: [p] }, ...(changed.length ? { txns: { upsert: changed } } : {}) }, 'Item removed');
+}
+// A bucket added from the Buckets page itself (7 Dec 2026); Settings still edits them all.
+function bucketSheet() {
+  const groups = [...new Set(L.buckets.filter((b) => b.kind === 'spend' && !b.archived).map((b) => b.group))];
+  sheet('Add a bucket', `<div class="t-form">
+    <label class="t-field"><span>Name</span><input class="t-input" id="bk-name" placeholder="e.g. Christmas"></label>
+    <label class="t-field"><span>Group</span><input class="t-input" id="bk-group" list="bk-groups" value="${esc(groups[0] || 'Everyday')}"><datalist id="bk-groups">${groups.map((g) => `<option value="${esc(g)}">`).join('')}</datalist></label>
+    <label class="t-field"><span>Monthly target (optional)</span><input class="t-input t-num" id="bk-target" inputmode="decimal" placeholder="0.00"></label>
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-bucket">Add</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button></div></div>`);
+}
+function saveBucket() {
+  const name = $('#bk-name').value.trim(); if (!name) { toast('A bucket needs a name.'); return; }
+  const n = { id: 'b-' + uid().slice(0, 8), name, group: $('#bk-group').value.trim() || 'Everyday', kind: 'spend', target: parseAmount($('#bk-target').value) || null, rollover: true, archived: false };
+  L.buckets.push(n); closeSheet(); commit({ buckets: { upsert: [n] } }, 'Bucket added');
 }
 function paymentSheet(pid) {
   const p = L.projects.find((x) => x.id === pid);
@@ -720,6 +762,12 @@ document.addEventListener('click', (e) => {
     case 'save-project': saveProject(id, el.dataset.kind); break;
     case 'add-pitem': $('#pitems').insertAdjacentHTML('beforeend', pItemRow()); $('#pitems .m-pline:last-child input').focus(); break;
     case 'del-pitem': el.closest('.m-pline').remove(); $('#sheet').dispatchEvent(new Event('input')); break;
+    case 'new-item': itemSheet(id); break;
+    case 'add-bucket': bucketSheet(); break;
+    case 'save-bucket': saveBucket(); break;
+    case 'edit-item': itemSheet(id, el.dataset.item); break;
+    case 'save-item': saveItem(id, el.dataset.item); break;
+    case 'del-item': deleteItem(id, el.dataset.item, +el.dataset.linked || 0); break;
     case 'new-payment': paymentSheet(id); break;
     case 'save-payment': savePayment(id); break;
     case 'del-payment': { const p = L.projects.find((x) => x.id === id); const m = p.payments.find((x) => x.id === el.dataset.pay); p.payments = p.payments.filter((x) => x !== m); commit({ projects: { upsert: [p] } }, 'Payment removed', () => { p.payments.push(m); commit({ projects: { upsert: [p] } }, 'Put back'); }); break; }
@@ -730,6 +778,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeSheet();
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.t-row[data-act=open-txn]')) { e.preventDefault(); openTxn(e.target.dataset.id); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=edit-item]')) { e.preventDefault(); itemSheet(e.target.dataset.id, e.target.dataset.item); }
 });
 $('#scrim').addEventListener('click', closeSheet);
 document.addEventListener('change', (e) => {
