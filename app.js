@@ -10,6 +10,7 @@ import { budgetMonth, bucketState } from './lib/buckets.js';
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
 import { balances, byOwner, pacing, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
 import { projectReport, projectCurrency, upsertItem, removeItem, moveLines } from './lib/projects.js';
+import { billDates, dueAhead, setAside, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
 import { PEOPLE, SCOPES } from './lib/seed.js';
 import * as store from './lib/store.js';
 
@@ -39,6 +40,7 @@ const P = {
   check: 'M20 6 9 17l-5-5', plus: 'M12 5v14M5 12h14', trash: 'M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15',
   tool: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z',
   family: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M16 3.1a4 4 0 0 1 0 7.8M22 21v-1a6 6 0 0 0-4-5.7',
+  calendar: 'M7 3v3M17 3v3M4 8h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01',
   link: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
@@ -69,14 +71,14 @@ async function commit(changes, msg, undo) {
 // ---------- navigation ----------
 const VIEWS = [
   ['overview', 'Overview', 'home'], ['review', 'To review', 'review'], ['budget', 'Buckets', 'budget'], ['txns', 'Transactions', 'list'],
-  ['import', 'Import', 'upload'], ['receipts', 'Receipts', 'receipt'], ['projects', 'Projects', 'tool'], ['family', 'Family', 'family'], ['france', 'France', 'france'], ['settings', 'Settings', 'settings'],
+  ['import', 'Import', 'upload'], ['receipts', 'Receipts', 'receipt'], ['projects', 'Projects', 'tool'], ['bills', 'Bills', 'calendar'], ['family', 'Family', 'family'], ['france', 'France', 'france'], ['settings', 'Settings', 'settings'],
 ];
 const PHONE = ['overview', 'review', 'budget', 'txns', 'more'];
 function nav() {
   const n = L.txns.filter((t) => t.status === 'review').length;
   const badge = (id) => (id === 'review' && n ? `<span class="t-badge" aria-label="${n} to review">${n > 99 ? '99+' : n}</span>` : '');
   $('#rail').innerHTML = `<div class="t-brand">Money</div>` + VIEWS.map(([id, l, i]) => `<a href="#${id}" ${ui.view === id ? 'aria-current="page"' : ''}>${icon(i)}${l}${badge(id)}</a>`).join('');
-  const moreOn = ['import', 'receipts', 'projects', 'family', 'france', 'settings', 'more'].includes(ui.view);
+  const moreOn = ['import', 'receipts', 'projects', 'bills', 'family', 'france', 'settings', 'more'].includes(ui.view);
   $('#tabs').innerHTML = PHONE.map((id) => {
     const v = VIEWS.find((x) => x[0] === id) || ['more', 'More', 'more'];
     const cur = id === 'more' ? moreOn : ui.view === id;
@@ -87,7 +89,7 @@ window.addEventListener('hashchange', () => { ui.view = location.hash.slice(1) |
 
 function render() {
   nav();
-  const v = { overview, review, budget, txns, import: importView, receipts, projects, family, france, settings, more }[ui.view] || overview;
+  const v = { overview, review, budget, txns, import: importView, receipts, projects, bills, family, france, settings, more }[ui.view] || overview;
   $('#main').innerHTML = v();
   after[ui.view]?.();
 }
@@ -169,6 +171,7 @@ function overview() {
     <section class="t-panel"><div class="t-panel-head"><h2>Accounts</h2>${showSeg()}</div>
       <ul class="t-list">${bal.rows.map((r) => `<li class="t-row"><div><div class="t-main-line">${esc(r.account.name)}</div><div class="t-meta">${esc(r.account.bank || '')} ${r.account.number_tail ? '••' + esc(r.account.number_tail) : ''} · ${who(r.account.owner)} ${scopeTag(r.account.scope)} ${r.account.anchor ? '' : '<a class="t-tag t-warn" href="#settings" title="The bank file gave no balance. Enter it once in Settings and it stays right.">Balance not set</a>'}</div></div>${amt(r.native, r.account.currency)}</li>`).join('')}</ul></section>
   </div>
+  ${billsPanel()}
   <div class="m-top-gap">
     <section class="t-panel"><div class="t-panel-head"><h2>Projects</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">All projects</a></div>
       ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paidGBP)}${r.estimate ? ` of ${gbpStr(r.estimateGBP)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'accent'})"></span></div></div>`).join('') + `<p class="t-xs t-faint">Paid so far against the estimate, in pounds${proj.some((r) => r.currency !== 'GBP') ? '; euro estimates at today’s rate' : ''}.</p>` : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
@@ -431,6 +434,8 @@ function doImport(i) {
   ui.pending.splice(i, 1);
   // An account may have just learned its number: let files still waiting find it.
   for (const q of ui.pending) for (const s of q.statements || []) if (!s.accountId) s.accountId = matchAccount(s, L.accounts)?.id || null;
+  // New lines may pay a bill: keep its paid dates current for Open Brain's calendar.
+  const paidBills = billsSeen(L.bills, L.txns, todayISO()); if (paidBills.length) changes.bills = { upsert: paidBills };
   commit(changes, `${added} new transaction${added === 1 ? '' : 's'}${skipped ? `, ${skipped} already here` : ''}`);
   if (L.txns.some((t) => t.currency !== 'GBP')) refreshRates(true);
 }
@@ -705,6 +710,121 @@ function france() {
   </div>`;
 }
 
+// ---------- bills (9 Dec 2026) ----------
+// Big payments that come round on a date. lib/bills.js decides what is paid;
+// this draws the year as twelve months and the next 60 days.
+const DUE_STATE = { paid: ['Paid', 't-ok'], skipped: ['Not due this time', ''], overdue: ['Not seen paid', 't-warn'], soon: ['Due soon', 't-accent'], upcoming: ['Coming up', ''] };
+const dueTag = (s) => `<span class="t-tag ${DUE_STATE[s][1]}">${DUE_STATE[s][0]}</span>`;
+const shortDate = (d) => longDate(d).replace(/ \d{4}$/, '');
+const liveBills = () => L.bills.filter((b) => !b.archived);
+function dueRow(r) {
+  return `<li class="t-row t-clickable" data-act="open-due" data-id="${r.bill.id}" data-due="${r.due}" tabindex="0" role="button"><div><div class="t-main-line">${esc(r.bill.name)}</div><div class="t-meta">${longDate(r.due)} · ${dueTag(r.status)}${r.paid ? ` · ${r.paid.manual ? 'marked paid' : 'paid'} ${shortDate(r.paid.date)}` : ''}</div></div>${r.amount ? amt(-r.amount, r.currency, r.paid?.date) : '<span class="t-small t-muted">Varies</span>'}</li>`;
+}
+function billsPanel() {
+  const d = dueAhead(L.bills, L.txns, todayISO(), 60, fxo());
+  const body = !liveBills().length
+    ? `<p class="t-muted t-small">No bills yet. Add the yearly ones (insurance, rates, French taxes) and they show here before they are due.</p>`
+    : d.rows.length
+      ? `<p class="t-small">Hold back <strong class="t-num">${gbpStr(d.gbp)}</strong> for ${d.rows.length} bill${d.rows.length === 1 ? '' : 's'}${d.missingRate ? ' (euro bills left out: no rate yet)' : ''}.</p><ul class="t-list">${d.rows.slice(0, 6).map(dueRow).join('')}</ul>${d.rows.length > 6 ? `<p class="t-xs t-faint">And ${d.rows.length - 6} more on the Bills page.</p>` : ''}`
+      : '<p class="t-muted t-small">Nothing due in the next 60 days.</p>';
+  return `<div class="m-top-gap"><section class="t-panel"><div class="t-panel-head"><h2>Bills due in the next 60 days</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#bills">All bills</a></div>${body}</section></div>`;
+}
+function bills() {
+  const today = todayISO(), y = ui.year, fx = fxo(), live = liveBills();
+  const head = appbar('Bills', `<div class="m-month"><button class="t-icon-btn" data-act="year" data-d="-1" aria-label="Previous year">${icon('left')}</button><strong>${y}</strong><button class="t-icon-btn" data-act="year" data-d="1" aria-label="Next year">${icon('right')}</button></div>`);
+  if (!live.length) return head + `<section class="t-panel t-empty"><h3>No bills yet</h3><p>Add the big ones that come round each year: insurance, the parish rates, French property tax, URSSAF, yearly subscriptions. Give each the words its bank line carries, and it shows as paid when the statement comes in.</p><div class="t-actions"><button class="t-btn t-btn-primary" data-act="new-bill">${icon('plus')}Add a bill</button></div></section>`;
+  const rows = billDates(L.bills, L.txns, { from: `${y}-01-01`, to: `${y}-12-31`, today });
+  const ahead = dueAhead(L.bills, L.txns, today, 60, fx), aside = setAside(L.bills, fx);
+  const g = (r) => (r.currency === 'GBP' ? r.amount : toGBP(r.amount, r.currency, { ...fx, mode: 'day', date: r.paid?.date || r.due }) || 0);
+  const paidYear = rows.filter((r) => r.status === 'paid').reduce((s, r) => s + g(r), 0);
+  const leftYear = rows.filter((r) => ['overdue', 'soon', 'upcoming'].includes(r.status)).reduce((s, r) => s + g(r), 0);
+  const nowMonth = today.slice(0, 7);
+  const months = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`).map((m) => {
+    const rs = rows.filter((r) => r.due.startsWith(m)), tot = rs.reduce((s, r) => s + g(r), 0);
+    return `<section class="m-cal-month" ${m === nowMonth ? 'aria-current="date"' : ''}><div class="m-cal-head"><h3>${monthName(m).split(' ')[0]}</h3>${tot ? `<span class="t-num t-small">${gbpStr(tot)}</span>` : ''}</div>
+      ${rs.length ? `<ul class="m-cal-list">${rs.map((r) => `<li class="m-cal-bill" data-state="${r.status}" data-act="open-due" data-id="${r.bill.id}" data-due="${r.due}" tabindex="0" role="button" aria-label="${esc(r.bill.name)}, ${longDate(r.due)}, ${DUE_STATE[r.status][0]}"><span class="m-cal-day t-num">${+r.due.slice(8)}</span><span class="m-cal-name">${esc(r.bill.name)}<span class="t-xs t-faint">${DUE_STATE[r.status][0]}${r.paid ? ' ' + shortDate(r.paid.date) : ''}</span></span><span class="t-num t-small">${r.amount ? fmt(r.amount, r.currency) : '–'}</span></li>`).join('')}</ul>` : '<p class="t-xs t-faint">Nothing due.</p>'}</section>`;
+  }).join('');
+  const sorted = [...live].sort((a, b) => a.name.localeCompare(b.name));
+  const next = (b) => billDates([b], L.txns, { from: today, to: `${+today.slice(0, 4) + 2}-12-31`, today }).find((r) => r.status !== 'paid' && r.status !== 'skipped');
+  return head + `
+  <div class="t-grid t-3">
+    <section class="t-panel t-hero"><span class="t-label">Due in the next 60 days</span><span class="t-value">${gbpStr(ahead.gbp)}</span><span class="t-sub">${ahead.rows.length} bill${ahead.rows.length === 1 ? '' : 's'} still to pay, in pounds at today’s rate${ahead.rows.some((r) => r.status === 'overdue') ? ', including some whose date has passed with no payment seen' : ''}.</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Put aside each month</span><span class="t-value">${gbpStr(aside.total)}</span><span class="t-xs t-faint">Every bill spread over the months between its dates.</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Paid in ${y}</span><span class="t-value">${gbpStr(paidYear)}</span><span class="t-xs t-faint">${leftYear ? `${gbpStr(leftYear)} still to come or not seen paid.` : 'Nothing left this year.'}</span></section>
+  </div>
+  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Month by month</h2><button class="t-btn t-btn-primary t-btn-sm" data-act="new-bill">${icon('plus')}Add a bill</button></div>
+    <p class="m-cal-key t-xs">${['paid', 'soon', 'overdue', 'upcoming'].map((s) => `<span class="m-cal-bill" data-state="${s}"><span class="m-cal-day"></span>${DUE_STATE[s][0]}</span>`).join('')}</p>
+    <div class="m-cal">${months}</div>
+    <p class="t-xs t-faint m-top-gap">Tap a bill to see the payment that paid it, or to mark it paid by hand. A bill shows as paid when a bank line with its words and about its amount comes in up to six weeks either side of a yearly date (three weeks for quarterly, nine days for monthly). Month totals in pounds; euro bills at the rate on the day.</p></section>
+  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>All bills</h2></div>
+    <div class="t-table-wrap"><table class="t-table"><thead><tr><th>Bill</th><th>Repeats</th><th>Next due</th><th class="t-r">Amount</th><th class="t-r">Each month</th></tr></thead><tbody>
+    ${sorted.map((b) => { const n = next(b); const per = b.amount ? Math.round(b.amount / (REPEATS[b.repeat] || 12)) : 0; return `<tr class="m-item-row" data-act="edit-bill" data-id="${b.id}" tabindex="0" title="Change this bill"><td>${esc(b.name)}<div class="t-xs t-faint">${esc([bucket(b.bucket_id)?.name, b.account_id && acct(b.account_id)?.name].filter(Boolean).join(' · '))}</div></td><td>${REPEAT_NAMES[b.repeat] || 'Every year'}</td><td>${n ? longDate(n.due) : '–'}</td><td class="t-r">${b.amount ? amt(-b.amount, b.currency) : 'Varies'}</td><td class="t-r">${per ? amt(-per, b.currency) : '–'}</td></tr>`; }).join('')}
+    </tbody></table></div></section>`;
+}
+function billBucketOptions(sel) {
+  const groups = {};
+  for (const b of L.buckets.filter((b) => !b.archived && b.kind !== 'income')) (groups[b.kind === 'business' ? 'Gîte business' : b.group] ||= []).push(b);
+  return `<option value="">No bucket</option>` + Object.entries(groups).map(([g, bs]) => `<optgroup label="${esc(g)}">${bs.map((b) => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</optgroup>`).join('');
+}
+function billSheet(id) {
+  const b = id ? L.bills.find((x) => x.id === id) : { name: '', amount: 0, currency: 'GBP', first_due: '', repeat: 'yearly', match: '', account_id: null, bucket_id: null, note: '' };
+  sheet(id ? esc(b.name) : 'Add a bill', `<div class="t-form">
+    <label class="t-field"><span>Name</span><input class="t-input" id="bl-name" placeholder="e.g. Gîte insurance" value="${esc(b.name)}"></label>
+    <div class="t-form t-2"><label class="t-field"><span>Usual amount</span><input class="t-input t-num" id="bl-amount" inputmode="decimal" placeholder="0.00" value="${b.amount ? (b.amount / 100).toFixed(2) : ''}"><span class="t-help">Leave empty if it changes a lot.</span></label>
+    <label class="t-field"><span>Currency</span><select class="t-select" id="bl-cur">${['GBP', 'EUR'].map((c) => `<option value="${c}" ${(b.currency || 'GBP') === c ? 'selected' : ''}>${c === 'GBP' ? 'Pounds' : 'Euros'}</option>`).join('')}</select></label>
+    <label class="t-field"><span>Due date</span><input class="t-input" type="date" id="bl-due" value="${esc(b.first_due || '')}"><span class="t-help">The last or the next one; the rest follow from it.</span></label>
+    <label class="t-field"><span>Repeats</span><select class="t-select" id="bl-repeat">${Object.entries(REPEAT_NAMES).map(([k, l]) => `<option value="${k}" ${b.repeat === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <label class="t-field"><span>Words on the bank line</span><input class="t-input" id="bl-match" placeholder="e.g. axa" value="${esc(b.match || '')}"><span class="t-help">A line with these words and about this amount counts as paying it. Separate alternatives with a bar: parish | rates.</span></label>
+    <div class="t-form t-2"><label class="t-field"><span>Paid from</span><select class="t-select" id="bl-acc"><option value="">Any account</option>${L.accounts.map((a) => `<option value="${a.id}" ${a.id === b.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    <label class="t-field"><span>Bucket</span><select class="t-select" id="bl-bucket">${billBucketOptions(b.bucket_id)}</select></label></div>
+    <label class="t-field"><span>Note</span><input class="t-input" id="bl-note" value="${esc(b.note || '')}"></label>
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-bill" data-id="${id || ''}">${id ? 'Save' : 'Add'}</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button>
+      ${id ? `<button class="t-btn t-btn-quiet" data-act="stop-bill" data-id="${id}">${icon('trash')}Stop tracking</button>` : ''}</div></div>`);
+}
+function saveBill(id) {
+  const name = $('#bl-name').value.trim(), due = $('#bl-due').value;
+  if (!name || !due) { toast('A bill needs a name and a due date.'); return; }
+  const raw = $('#bl-amount').value.trim(), amount = raw ? parseAmount(raw) : 0;
+  if (raw && amount == null) { toast('That amount isn’t a number.'); return; }
+  const b = id ? L.bills.find((x) => x.id === id) : { id: 'bl-' + uid().slice(0, 8), marks: {}, seen: {} };
+  const was = id ? JSON.parse(JSON.stringify(b)) : null;
+  Object.assign(b, { name, amount: Math.abs(amount || 0), currency: $('#bl-cur').value, first_due: due, repeat: $('#bl-repeat').value, match: $('#bl-match').value.trim(), account_id: $('#bl-acc').value || null, bucket_id: $('#bl-bucket').value || null, note: $('#bl-note').value.trim() });
+  if (!id) L.bills.push(b);
+  billsSeen([b], L.txns, todayISO());
+  const found = Object.keys(b.seen || {}).length;
+  closeSheet();
+  commit({ bills: { upsert: [b] } }, `${id ? 'Saved' : 'Added'}: ${found ? `paid ${found} time${found === 1 ? '' : 's'} in the bank lines` : b.match ? 'no payment found yet' : 'no words to find it by, so mark it paid by hand'}`,
+    was ? () => { Object.assign(b, was); commit({ bills: { upsert: [b] } }, 'Put back'); } : () => { L.bills = L.bills.filter((x) => x !== b); commit({ bills: { delete: [b.id] } }, 'Put back'); });
+}
+function stopBill(id) {
+  const b = L.bills.find((x) => x.id === id); b.archived = true; closeSheet();
+  commit({ bills: { upsert: [b] } }, `${b.name} no longer tracked`, () => { b.archived = false; commit({ bills: { upsert: [b] } }, 'Put back'); });
+}
+function dueSheet(id, due) {
+  const b = L.bills.find((x) => x.id === id); if (!b) return;
+  const r = billDates([b], L.txns, { from: due, to: due, today: todayISO() })[0]; if (!r) return;
+  const mark = b.marks?.[due], t = r.paid?.txn_id && L.txns.find((x) => x.id === r.paid.txn_id);
+  sheet(`${esc(b.name)}, ${longDate(due)}`, `<div class="t-form">
+    <p>${dueTag(r.status)}</p>
+    ${t ? `<ul class="t-list"><li class="t-row"><div><div class="t-main-line">${esc(t.payee)}</div><div class="t-meta">${longDate(t.date)} · ${esc(acct(t.account_id)?.name || '')}</div></div>${amt(t.amount, t.currency, t.date)}</li></ul><p class="t-small t-muted">This bank line paid it. If it is the wrong line, change the bill’s words or amount.</p>` : ''}
+    ${r.paid?.manual ? `<p class="t-small">You marked it paid on ${longDate(r.paid.date)}${r.paid.note ? `: ${esc(r.paid.note)}` : ''}.</p>` : ''}
+    ${!r.paid && r.status !== 'skipped' ? `<p class="t-small t-muted">${r.status === 'overdue' ? 'No bank line has paid it yet. If it was paid another way, mark it here.' : 'Not paid yet.'}</p>
+      <div class="t-form t-2"><label class="t-field"><span>Paid on</span><input class="t-input" type="date" id="due-date" value="${todayISO()}"></label><label class="t-field"><span>How (optional)</span><input class="t-input" id="due-note" placeholder="Cheque, another card"></label></div>` : ''}
+    <div class="t-actions">
+      ${!r.paid && r.status !== 'skipped' ? `<button class="t-btn t-btn-primary" data-act="mark-due" data-id="${id}" data-due="${due}" data-v="paid">${icon('check')}Mark as paid</button><button class="t-btn t-btn-secondary" data-act="mark-due" data-id="${id}" data-due="${due}" data-v="skipped">Not due this time</button>` : ''}
+      ${mark ? `<button class="t-btn t-btn-secondary" data-act="mark-due" data-id="${id}" data-due="${due}" data-v="clear">Undo my mark</button>` : ''}
+      <button class="t-btn t-btn-quiet" data-act="edit-bill" data-id="${id}">Change the bill</button></div></div>`);
+}
+function markDue(id, due, v) {
+  const b = L.bills.find((x) => x.id === id), was = JSON.parse(JSON.stringify(b.marks || {}));
+  b.marks ||= {};
+  if (v === 'clear') delete b.marks[due];
+  else b.marks[due] = v === 'paid' ? { status: 'paid', date: $('#due-date')?.value || todayISO(), note: $('#due-note')?.value.trim() || '' } : { status: 'skipped' };
+  billsSeen([b], L.txns, todayISO()); closeSheet();
+  commit({ bills: { upsert: [b] } }, v === 'paid' ? 'Marked paid' : v === 'skipped' ? 'Marked not due this time' : 'Mark taken off',
+    () => { b.marks = was; billsSeen([b], L.txns, todayISO()); commit({ bills: { upsert: [b] } }, 'Put back'); });
+}
+
 // ---------- settings ----------
 function settings() {
   const s = L.settings, rate = latestRate(s.rates, 'EUR'), cfg = store.serverConfig();
@@ -814,6 +934,12 @@ document.addEventListener('click', (e) => {
     case 'new-payment': paymentSheet(id); break;
     case 'save-payment': savePayment(id); break;
     case 'del-payment': { const p = L.projects.find((x) => x.id === id); const m = p.payments.find((x) => x.id === el.dataset.pay); p.payments = p.payments.filter((x) => x !== m); commit({ projects: { upsert: [p] } }, 'Payment removed', () => { p.payments.push(m); commit({ projects: { upsert: [p] } }, 'Put back'); }); break; }
+    case 'new-bill': billSheet(); break;
+    case 'edit-bill': billSheet(id); break;
+    case 'save-bill': saveBill(id); break;
+    case 'stop-bill': stopBill(id); break;
+    case 'open-due': dueSheet(id, el.dataset.due); break;
+    case 'mark-due': markDue(id, el.dataset.due, el.dataset.v); break;
     case 'del-rule': L.rules = L.rules.filter((r) => r.id !== id); commit({ rules: { delete: [id] } }, 'Rule deleted'); break;
     case 'rule-auto': { const r = L.rules.find((x) => x.id === id); r.auto = el.checked; commit({ rules: { upsert: [r] } }); break; }
   }
@@ -821,6 +947,8 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeSheet();
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.t-row[data-act=open-txn]')) { e.preventDefault(); openTxn(e.target.dataset.id); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-act=open-due]')) { e.preventDefault(); dueSheet(e.target.dataset.id, e.target.dataset.due); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=edit-bill]')) { e.preventDefault(); billSheet(e.target.dataset.id); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=edit-item]')) { e.preventDefault(); itemSheet(e.target.dataset.id, e.target.dataset.item); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=move-lines]')) { e.preventDefault(); moveSheet(e.target.dataset.id, ''); }
 });
@@ -949,6 +1077,10 @@ async function boot(msg) {
   ui.view = location.hash.slice(1) || 'overview';
   render(); if (msg) toast(msg);
   refreshRates(false);
+  // Bills paid by lines brought in elsewhere (the Mac's ledger tool): bring
+  // their paid dates up to date, quietly.
+  const paidBills = billsSeen(L.bills, L.txns, todayISO());
+  if (paidBills.length) store.save(L, { bills: { upsert: paidBills } }).catch((e) => console.warn('Bills not saved to the server', e));
 }
 boot();
 // A tab left open keeps running the code it loaded. publish.sh writes

@@ -53,6 +53,28 @@
 .m-pay-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s2) var(--s3);align-items:center}
 .m-pay-row>.t-select{grid-column:1/-1;grid-row:2}
 @media (min-width:720px){.m-pay-row{grid-template-columns:minmax(0,1fr) minmax(0,14em) auto}.m-pay-row>.t-select{grid-column:auto;grid-row:auto}}
+/* Bills: twelve months, each bill a row with a coloured day (9 Dec 2026). State is
+   the day's colour plus the words beneath the name, never colour alone. */
+.m-cal{display:grid;gap:var(--s3);grid-template-columns:minmax(0,1fr)}
+@media (min-width:600px){.m-cal{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:1100px){.m-cal{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.m-cal-month{background:var(--bg);border-radius:var(--r-md);padding:var(--s3)}
+.m-cal-month[aria-current]{box-shadow:inset 0 0 0 2px var(--accent)}
+.m-cal-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:var(--s2)}
+.m-cal-head h3{font-size:var(--t-md);margin:0}
+.m-cal-list{list-style:none;margin:0;padding:0;display:grid;gap:var(--s1)}
+.m-cal-bill{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s2);align-items:center;padding:var(--s1) var(--s2);border-radius:var(--r-sm);background:var(--surface);cursor:pointer}
+.m-cal-bill:hover{background:var(--surface-2)}
+.m-cal-name{display:grid;min-width:0;font-size:var(--t-sm);font-weight:600}
+.m-cal-name,.m-cal-name>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m-cal-name>span{font-weight:400}
+.m-cal-day{display:inline-grid;place-items:center;min-width:28px;height:28px;border-radius:var(--r-sm);background:var(--surface-2);color:var(--ink-2);font-weight:600;font-size:var(--t-xs)}
+.m-cal-bill[data-state="paid"] .m-cal-day{background:var(--ok-soft);color:var(--ok)}
+.m-cal-bill[data-state="soon"] .m-cal-day{background:var(--accent-soft);color:var(--accent)}
+.m-cal-bill[data-state="overdue"] .m-cal-day{background:var(--warn-soft);color:var(--warn)}
+.m-cal-key{display:flex;flex-wrap:wrap;gap:var(--s3);margin:0 0 var(--s3);color:var(--ink-2)}
+.m-cal-key .m-cal-bill{display:inline-flex;gap:var(--s1);padding:0;background:none;cursor:default}
+.m-cal-key .m-cal-day{min-width:14px;height:14px}
 </style>
 </head>
 <body>
