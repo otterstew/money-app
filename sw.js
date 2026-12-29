@@ -1,7 +1,8 @@
 // Offline shell only. Ledger data never goes in this cache: it lives in IndexedDB or on the server.
-const V = 'money-v2', SHELL = ['./', 'index.html', 'app.js', 'design/money.css', 'icon.svg', 'manifest.webmanifest',
+const V = 'money-v3', SHELL = ['./', 'index.html', 'app.js', 'design/money.css', 'icon.svg', 'manifest.webmanifest',
   'lib/amounts.js', 'lib/dates.js', 'lib/ofx.js', 'lib/qif.js', 'lib/csv.js', 'lib/payee.js', 'lib/rules.js', 'lib/fx.js',
-  'lib/importer.js', 'lib/transfers.js', 'lib/buckets.js', 'lib/receipts.js', 'lib/summary.js', 'lib/seed.js', 'lib/store.js'];
+  'lib/importer.js', 'lib/transfers.js', 'lib/buckets.js', 'lib/receipts.js', 'lib/summary.js', 'lib/seed.js', 'lib/store.js',
+  'lib/projects.js', 'lib/bills.js', 'lib/subs.js'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

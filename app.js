@@ -11,6 +11,7 @@ import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js
 import { balances, byOwner, pacing, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
 import { projectReport, projectCurrency, upsertItem, removeItem, moveLines } from './lib/projects.js';
 import { billDates, dueAhead, setAside, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
+import { SUB_REPEATS, nextPayment, subState, subTotals, subPayments, chargedSince, findSubs, subHint, safeUrl } from './lib/subs.js';
 import { PEOPLE, SCOPES } from './lib/seed.js';
 import * as store from './lib/store.js';
 
@@ -41,6 +42,7 @@ const P = {
   tool: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z',
   family: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M16 3.1a4 4 0 0 1 0 7.8M22 21v-1a6 6 0 0 0-4-5.7',
   calendar: 'M7 3v3M17 3v3M4 8h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01',
+  repeat: 'M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3',
   link: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
@@ -71,14 +73,14 @@ async function commit(changes, msg, undo) {
 // ---------- navigation ----------
 const VIEWS = [
   ['overview', 'Overview', 'home'], ['review', 'To review', 'review'], ['budget', 'Buckets', 'budget'], ['txns', 'Transactions', 'list'],
-  ['import', 'Import', 'upload'], ['receipts', 'Receipts', 'receipt'], ['projects', 'Projects', 'tool'], ['bills', 'Bills', 'calendar'], ['family', 'Family', 'family'], ['france', 'France', 'france'], ['settings', 'Settings', 'settings'],
+  ['import', 'Import', 'upload'], ['receipts', 'Receipts', 'receipt'], ['projects', 'Projects', 'tool'], ['bills', 'Bills', 'calendar'], ['subs', 'Subscriptions', 'repeat'], ['family', 'Family', 'family'], ['france', 'France', 'france'], ['settings', 'Settings', 'settings'],
 ];
 const PHONE = ['overview', 'review', 'budget', 'txns', 'more'];
 function nav() {
   const n = L.txns.filter((t) => t.status === 'review').length;
   const badge = (id) => (id === 'review' && n ? `<span class="t-badge" aria-label="${n} to review">${n > 99 ? '99+' : n}</span>` : '');
   $('#rail').innerHTML = `<div class="t-brand">Money</div>` + VIEWS.map(([id, l, i]) => `<a href="#${id}" ${ui.view === id ? 'aria-current="page"' : ''}>${icon(i)}${l}${badge(id)}</a>`).join('');
-  const moreOn = ['import', 'receipts', 'projects', 'bills', 'family', 'france', 'settings', 'more'].includes(ui.view);
+  const moreOn = ['import', 'receipts', 'projects', 'bills', 'subs', 'family', 'france', 'settings', 'more'].includes(ui.view);
   $('#tabs').innerHTML = PHONE.map((id) => {
     const v = VIEWS.find((x) => x[0] === id) || ['more', 'More', 'more'];
     const cur = id === 'more' ? moreOn : ui.view === id;
@@ -89,7 +91,7 @@ window.addEventListener('hashchange', () => { ui.view = location.hash.slice(1) |
 
 function render() {
   nav();
-  const v = { overview, review, budget, txns, import: importView, receipts, projects, bills, family, france, settings, more }[ui.view] || overview;
+  const v = { overview, review, budget, txns, import: importView, receipts, projects, bills, subs, family, france, settings, more }[ui.view] || overview;
   $('#main').innerHTML = v();
   after[ui.view]?.();
 }
@@ -825,6 +827,93 @@ function markDue(id, due, v) {
     () => { b.marks = was; billsSeen([b], L.txns, todayISO()); commit({ bills: { upsert: [b] } }, 'Put back'); });
 }
 
+// ---------- subscriptions (29 Dec 2026) ----------
+// Every membership that renews by itself and what it is for. lib/subs.js has
+// the dates, totals and the search for ones not on the list yet.
+const PER = { weekly: 'a week', monthly: 'a month', quarterly: 'a quarter', yearly: 'a year' };
+const usdMissing = () => !latestRate(L.settings.rates, 'USD');
+function subRow(s) {
+  const today = todayISO(), st = subState(s, today), next = nextPayment(s, today), since = chargedSince(s, L.txns, fxo());
+  const when = st === 'active' ? (next ? `Next payment ${longDate(next)}` : 'No payment date') : st === 'ending' ? `Works until ${longDate(s.access_until)}` : s.access_until ? `Ended ${longDate(s.access_until)}` : 'Cancelled';
+  const url = safeUrl(s.manage_url);
+  return `<li class="t-row t-clickable" data-act="edit-sub" data-id="${s.id}" tabindex="0" role="button"><div><div class="t-main-line">${esc(s.name)}</div>
+    <div class="t-small ${s.purpose ? 't-muted' : ''}">${s.purpose ? esc(s.purpose) : '<span class="t-tag t-warn">Say what it is for</span>'}</div>
+    <div class="t-meta">${when}${since.length ? ` · <span class="t-tag t-fail">Charged ${shortDate(since[0].date)} after you cancelled</span>` : ''} · ${who(s.owner)}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener" data-act="link">Manage</a>` : ''}</div>${s.note ? `<div class="t-xs t-faint">${esc(s.note)}</div>` : ''}</div>
+    <div class="m-sub-amt">${s.amount ? amt(-s.amount, s.currency) : '<span class="t-small t-muted">Varies</span>'}<span class="t-xs t-faint">${PER[s.repeat] || ''}</span></div></li>`;
+}
+let subFound = [];
+function subs() {
+  const today = todayISO(), fx = fxo(), live = L.subscriptions.filter((s) => !s.archived), tot = subTotals(live, today, fx, 31);
+  const active = live.filter((s) => s.status !== 'cancelled').sort((a, b) => (nextPayment(a, today) || '9').localeCompare(nextPayment(b, today) || '9') || a.name.localeCompare(b.name));
+  const gone = live.filter((s) => s.status === 'cancelled').sort((a, b) => (b.access_until || '').localeCompare(a.access_until || ''));
+  subFound = findSubs({ txns: L.txns, buckets: L.buckets, subs: L.subscriptions, bills: L.bills, notSubs: L.settings.notSubs || [], fx });
+  const last = L.txns.reduce((m, t) => (t.date > m ? t.date : m), '');
+  const foundRow = (f, i) => `<li class="t-row"><div><div class="t-main-line">${esc(f.name)}</div><div class="t-meta">${f.once ? `Paid once, ${longDate(f.last)}` : `${SUB_REPEATS[f.repeat]}, ${f.count} payments, last ${longDate(f.last)}`}</div></div>${amt(-f.amount, f.currency, f.last)}<div class="t-actions m-sub-acts"><button class="t-btn t-btn-secondary t-btn-sm" data-act="add-found" data-i="${i}">${icon('plus')}Add</button><button class="t-btn t-btn-quiet t-btn-sm" data-act="not-sub" data-i="${i}">Not a subscription</button></div></li>`;
+  const list = (once) => subFound.map((f, i) => (!!f.once === once ? foundRow(f, i) : '')).join('');
+  const regular = list(false), once = list(true);
+  return appbar('Subscriptions', `<button class="t-btn t-btn-primary" data-act="new-sub">${icon('plus')}Add</button>`) + `
+  <div class="t-grid t-3">
+    <section class="t-panel t-hero"><span class="t-label">Each month</span><span class="t-value">${gbpStr(tot.month)}</span><span class="t-sub">${active.length} active, yearly ones spread over the year, in pounds at today’s rate.${tot.missingRate ? ' Some are left out: no exchange rate yet.' : ''}</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Each year</span><span class="t-value">${gbpStr(tot.year)}</span><span class="t-xs t-faint">If you keep them all.</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Next 31 days</span><span class="t-value">${gbpStr(tot.soon)}</span><span class="t-xs t-faint">${tot.soonCount} payment${tot.soonCount === 1 ? '' : 's'} due.</span></section>
+  </div>
+  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Active</h2></div>${active.length ? `<ul class="t-list">${active.map(subRow).join('')}</ul>` : '<p class="t-muted t-small">None yet. Add one, or pick from the ones found in your bank lines below.</p>'}</section>
+  ${gone.length ? `<section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Cancelled</h2></div><ul class="t-list">${gone.map(subRow).join('')}</ul></section>` : ''}
+  ${subFound.length ? `<section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Found in your bank lines</h2></div><p class="t-small t-muted">These look like subscriptions but are not on your list. Bank lines go up to ${longDate(last)}.</p>
+    ${regular ? `<h3 class="m-sub-h">Paid regularly</h3><ul class="t-list">${regular}</ul>` : ''}${once ? `<h3 class="m-sub-h">Paid once in the last year, so perhaps yearly</h3><ul class="t-list">${once}</ul>` : ''}</section>` : ''}`;
+}
+function subSheet(id, from) {
+  const today = todayISO(), hint = from ? subHint(from.name) : {};
+  const s = id ? L.subscriptions.find((x) => x.id === id)
+    : { name: '', purpose: '', amount: 0, currency: 'GBP', repeat: 'monthly', next_due: '', status: 'active', owner: 'stewart', match: '', manage_url: '', note: '',
+      ...(from ? { name: from.name, amount: from.amount, currency: from.currency, repeat: from.repeat, next_due: nextPayment({ next_due: from.last, repeat: from.repeat }, today), owner: from.owner, match: from.match, purpose: hint.purpose, manage_url: hint.manage_url } : {}) };
+  const paid = id ? subPayments(s, L.txns, fxo()).slice(0, 6) : [], off = s.status === 'cancelled', url = safeUrl(s.manage_url);
+  const opts = (o, v) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('');
+  sheet(id ? esc(s.name) : 'Add a subscription', `<div class="t-form">
+    ${hint.help ? `<p class="t-notice">${icon('info')}<span>${hint.help}</span></p>` : ''}
+    <label class="t-field"><span>Name</span><input class="t-input" id="sb-name" placeholder="e.g. Netflix" value="${esc(s.name)}"></label>
+    <label class="t-field"><span>What it is for</span><input class="t-input" id="sb-purpose" placeholder="e.g. Weekly flexibility classes" value="${esc(s.purpose || '')}"></label>
+    <div class="t-form t-2"><label class="t-field"><span>Price</span><input class="t-input t-num" id="sb-amount" inputmode="decimal" placeholder="0.00" value="${s.amount ? (s.amount / 100).toFixed(2) : ''}"></label>
+    <label class="t-field"><span>Currency</span><select class="t-select" id="sb-cur">${opts({ GBP: 'Pounds', EUR: 'Euros', USD: 'Dollars' }, s.currency || 'GBP')}</select></label>
+    <label class="t-field"><span>Renews</span><select class="t-select" id="sb-repeat">${opts(SUB_REPEATS, s.repeat)}</select></label>
+    <label class="t-field"><span>Whose</span><select class="t-select" id="sb-owner">${opts(Object.fromEntries(PEOPLE.map((p) => [p.id, p.name])), s.owner)}</select></label>
+    <label class="t-field"><span>Status</span><select class="t-select" id="sb-status">${opts({ active: 'Active', cancelled: 'Cancelled' }, s.status)}</select></label>
+    <label class="t-field" id="sb-next-f" ${off ? 'hidden' : ''}><span>Next payment</span><input class="t-input" type="date" id="sb-next" value="${esc((s.status !== 'cancelled' && nextPayment(s, today)) || s.next_due || '')}"></label>
+    <label class="t-field" id="sb-until-f" ${off ? '' : 'hidden'}><span>Works until</span><input class="t-input" type="date" id="sb-until" value="${esc(s.access_until || (id && !off && nextPayment(s, today)) || '')}"></label></div>
+    <p class="t-help" id="sb-off-help" ${off ? '' : 'hidden'}>This only records it. Cancel it with the company too${url ? `: <a href="${esc(url)}" target="_blank" rel="noopener">open its page</a>` : ''}.</p>
+    <label class="t-field"><span>Where to manage or cancel it</span><input class="t-input" type="url" id="sb-url" placeholder="https://" value="${esc(s.manage_url || '')}"></label>
+    <label class="t-field"><span>Words on the bank line</span><input class="t-input" id="sb-match" placeholder="e.g. netflix" value="${esc(s.match || '')}"><span class="t-help">Finds its payments, and warns you if it is charged after you cancel.</span></label>
+    <label class="t-field"><span>Note</span><input class="t-input" id="sb-note" value="${esc(s.note || '')}"></label>
+    ${id ? `<div><h3>Payments seen</h3>${paid.length ? `<ul class="t-list">${paid.map((t) => `<li class="t-row"><div><div class="t-main-line">${esc(t.payee)}</div><div class="t-meta">${longDate(t.date)} · ${esc(acct(t.account_id)?.name || '')}</div></div>${amt(t.amount, t.currency, t.date)}</li>`).join('')}</ul>` : `<p class="t-small t-muted">${s.match ? 'None in the bank lines so far.' : 'Add the words on its bank line to see them.'}</p>`}</div>` : ''}
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-sub" data-id="${id || ''}">${id ? 'Save' : 'Add'}</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button>
+      ${id ? `<button class="t-btn t-btn-quiet" data-act="drop-sub" data-id="${id}">${icon('trash')}Remove from the list</button>` : ''}</div></div>`);
+}
+function saveSub(id) {
+  const v = (k) => $('#sb-' + k).value.trim(), name = v('name'), status = v('status'), raw = v('amount'), amount = raw ? parseAmount(raw) : 0;
+  if (!name) { toast('A subscription needs a name.'); return; }
+  if (raw && amount == null) { toast('That price isn’t a number.'); return; }
+  if (status === 'active' && !v('next')) { toast('Add the next payment date.'); return; }
+  if (v('url') && !safeUrl(v('url'))) { toast('The web address should start with https://'); return; }
+  const s = id ? L.subscriptions.find((x) => x.id === id) : { id: 'sb-' + uid().slice(0, 8) }, was = JSON.parse(JSON.stringify(s));
+  const cancelled = status === 'cancelled';
+  Object.assign(s, { name, purpose: v('purpose'), amount: Math.abs(amount || 0), currency: v('cur'), repeat: v('repeat'), next_due: v('next') || s.next_due || '', owner: v('owner'), status,
+    cancelled_on: cancelled ? s.cancelled_on || todayISO() : null, access_until: cancelled ? v('until') || null : null, match: v('match'), manage_url: v('url'), note: v('note') });
+  if (!id) L.subscriptions.push(s);
+  closeSheet();
+  commit({ subscriptions: { upsert: [s] } }, id ? 'Saved' : 'Added',
+    id ? () => { for (const k of Object.keys(s)) if (!(k in was)) delete s[k]; Object.assign(s, was); commit({ subscriptions: { upsert: [s] } }, 'Put back'); }
+      : () => { L.subscriptions = L.subscriptions.filter((x) => x !== s); commit({ subscriptions: { delete: [s.id] } }, 'Put back'); });
+}
+function dropSub(id) {
+  const s = L.subscriptions.find((x) => x.id === id); s.archived = true; closeSheet();
+  commit({ subscriptions: { upsert: [s] } }, `${s.name} removed from the list`, () => { s.archived = false; commit({ subscriptions: { upsert: [s] } }, 'Put back'); });
+}
+function notSub(i) {
+  const f = subFound[i]; if (!f) return;
+  L.settings.notSubs = [...(L.settings.notSubs || []), f.key];
+  commit({ settings: {} }, `${f.name} left off`, () => { L.settings.notSubs = L.settings.notSubs.filter((k) => k !== f.key); commit({ settings: {} }, 'Put back'); });
+}
+
 // ---------- settings ----------
 function settings() {
   const s = L.settings, rate = latestRate(s.rates, 'EUR'), cfg = store.serverConfig();
@@ -940,6 +1029,12 @@ document.addEventListener('click', (e) => {
     case 'stop-bill': stopBill(id); break;
     case 'open-due': dueSheet(id, el.dataset.due); break;
     case 'mark-due': markDue(id, el.dataset.due, el.dataset.v); break;
+    case 'new-sub': subSheet(); break;
+    case 'edit-sub': subSheet(id); break;
+    case 'add-found': subSheet(null, subFound[+el.dataset.i]); break;
+    case 'not-sub': notSub(+el.dataset.i); break;
+    case 'save-sub': saveSub(id); break;
+    case 'drop-sub': dropSub(id); break;
     case 'del-rule': L.rules = L.rules.filter((r) => r.id !== id); commit({ rules: { delete: [id] } }, 'Rule deleted'); break;
     case 'rule-auto': { const r = L.rules.find((x) => x.id === id); r.auto = el.checked; commit({ rules: { upsert: [r] } }); break; }
   }
@@ -949,6 +1044,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.t-row[data-act=open-txn]')) { e.preventDefault(); openTxn(e.target.dataset.id); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-act=open-due]')) { e.preventDefault(); dueSheet(e.target.dataset.id, e.target.dataset.due); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=edit-bill]')) { e.preventDefault(); billSheet(e.target.dataset.id); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.t-row[data-act=edit-sub]')) { e.preventDefault(); subSheet(e.target.dataset.id); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=edit-item]')) { e.preventDefault(); itemSheet(e.target.dataset.id, e.target.dataset.item); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act=move-lines]')) { e.preventDefault(); moveSheet(e.target.dataset.id, ''); }
 });
@@ -956,6 +1052,7 @@ $('#scrim').addEventListener('click', closeSheet);
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.filter) { ui[el.dataset.filter] = el.type === 'checkbox' ? el.checked : el.value; render(); return; }
+  if (el.id === 'sb-status') { const off = el.value === 'cancelled'; $('#sb-next-f').hidden = off; $('#sb-until-f').hidden = $('#sb-off-help').hidden = !off; return; }
   if (el.dataset.pitem) { setLineItem(el); return; }
   if (el.dataset.assign) { setAssign(el.dataset.assign, parseAmount(el.value) || 0); return; }
   // Keep an account choice on a waiting file, so bringing in another file doesn't reset it.
@@ -1049,10 +1146,11 @@ function reclassifyFrench() {
 
 async function refreshRates(force, loud) {
   const s = L.settings, age = s.ratesFetched ? Date.now() - Date.parse(s.ratesFetched) : Infinity;
-  if (!force && age < 6 * 3600e3) return;
+  // Dollars are only for subscriptions priced in them (29 Dec 2026).
+  if (!force && age < 6 * 3600e3 && !usdMissing()) return;
   const eur = L.txns.filter((t) => t.currency === 'EUR').map((t) => t.date).sort()[0];
   try {
-    const now = await fetchRates({ currencies: ['EUR'] });
+    const now = await fetchRates({ currencies: ['EUR', 'USD'] });
     const hist = eur ? await fetchRates({ currencies: ['EUR'], from: eur }) : {};
     s.rates = mergeRates(mergeRates(s.rates, hist), now); s.ratesFetched = new Date().toISOString();
     await store.save(L, { settings: {} }); render();
