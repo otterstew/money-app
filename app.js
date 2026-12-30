@@ -6,9 +6,10 @@ import { toGBP, latestRate, fetchRates, mergeRates } from './lib/fx.js';
 import { parseStatement, prepareImport, matchAccount, maskAccount } from './lib/importer.js';
 import { classify, ruleFromTransaction } from './lib/rules.js';
 import { findTransferPairs } from './lib/transfers.js';
-import { budgetMonth, bucketState } from './lib/buckets.js';
+import { budgetMonth, bucketState, monthActivity } from './lib/buckets.js';
+import { RHYTHMS, rhythmOf, rhythmGroups, glanceRow, linesReach, leftToSpend, spendByDay, samePoint } from './lib/glance.js';
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
-import { balances, byOwner, pacing, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
+import { balances, byOwner, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
 import { projectReport, projectCurrency, upsertItem, removeItem, moveLines } from './lib/projects.js';
 import { billDates, dueAhead, setAside, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
 import { SUB_REPEATS, nextPayment, subState, subTotals, subPayments, chargedSince, findSubs, subHint, safeUrl } from './lib/subs.js';
@@ -107,15 +108,54 @@ function showSeg() {
 }
 
 // ---------- overview ----------
+// The family look (30 Dec 2026): what is left and per day first, then this
+// month beside the ones before, the three groups, the buckets that need a look
+// and the bills. Totals, accounts and projects follow.
+const pounds = (minor) => (minor < 0 ? '−' : '') + '£' + Math.round(Math.abs(minor) / 100).toLocaleString('en-GB');
+const share = (r) => (r.had > 0 ? Math.max(0, Math.min(100, (r.spent / r.had) * 100)) : r.spent > 0 ? 100 : 0);
+const monthWord = (m) => monthName(m).split(' ')[0];
+const meter = (r, label) => `<div class="t-meter" ${r.left < 0 ? 'data-state="over"' : ''} role="img" aria-label="${label}: ${pounds(r.spent)} spent of ${pounds(r.had)}"><span style="width:${share(r)}%"></span></div>`;
+function monthFigures() {
+  const fx = fxo(), today = todayISO(), reach = linesReach(L.txns, L.accounts);
+  const b = budgetMonth({ txns: L.txns, buckets: L.buckets, allocations: L.allocations, month: ui.month, fx, ...budgetBase(L.accounts, L.txns, fx) });
+  return { fx, today, reach, b, ...rhythmGroups(b.rows), left: leftToSpend({ budget: b, today, reach }) };
+}
+// One bucket on one line. Red, and the word, only when it is overspent.
+const glanceLine = (r) => `<li><button type="button" class="t-glance-row" data-act="open-bucket" data-id="${r.bucket.id}"><span class="t-glance-name">${esc(r.bucket.name)}${r.available < 0 ? `<small>Overspent by ${pounds(-r.available)}</small>` : ''}</span><b>${pounds(r.spent)}</b>${meter({ ...r, left: r.available }, esc(r.bucket.name))}<i>${pounds(r.had)}</i></button></li>`;
+const glanceKey = '<div class="t-glance-row t-glance-key" aria-hidden="true"><span></span><b>Spent</b><span></span><i>Budget</i></div>';
+
+function leftPanel(f) {
+  const l = f.left, mon = monthWord(ui.month), reach = f.reach ? longDate(f.reach) : '';
+  if (l.unset) return `<section class="t-panel t-hero" data-wash="teal"><span class="t-label">Left for everyday spending</span><p class="m-line1">${mon} has no amounts yet.</p><p class="t-sub">Give your flexible buckets an amount and this shows what is left, and what that is per day.${l.noLines && reach ? ` The bank lines stop at ${reach}.` : ''}</p><div class="t-actions m-top-gap"><button class="t-btn t-btn-primary" data-act="set-amounts">Set ${mon}’s amounts</button></div></section>`;
+  const days = `${l.days} day${l.days === 1 ? '' : 's'} to go`;
+  const line = l.left < 0 ? `More than the flexible buckets had${l.when === 'now' ? `, ${days}` : ''}`
+    : l.perDay != null ? `${days}, ${l.perDay < 100 ? gbpStr(l.perDay) : pounds(Math.floor(l.perDay / 100) * 100)} a day`
+    : l.when === 'now' ? days : l.when === 'past' ? `At the end of ${mon}` : `Set aside for ${mon}`;
+  const note = l.noLines ? `No ${mon} bank lines yet${reach ? `: they stop at ${reach}` : ''}, so nothing has been taken off.` : l.when === 'now' && reach && f.reach < f.today ? `Counted to ${reach}, where the bank lines stop.` : '';
+  return `<section class="t-panel t-hero" data-wash="teal"><span class="t-label">${l.left < 0 ? 'Overspent' : 'Left'} for everyday spending</span><span class="t-value ${l.left < 0 ? 't-over' : ''}">${gbpStr(Math.abs(l.left))}</span><p class="m-line1">${line}</p>${meter({ spent: l.spent, had: l.had, left: l.left }, 'Flexible buckets')}<p class="m-line2">${gbpStr(l.spent + (f.b.unbucketed || 0))} spent of ${gbpStr(l.had)} in your flexible buckets${f.b.unbucketed ? `, and ${gbpStr(-f.b.unbucketed)} with no bucket yet` : ''}.${note ? ` ${note}` : ''}</p>${l.noLines ? `<div class="t-actions m-top-gap"><a class="t-btn t-btn-secondary" href="#import">${icon('upload')}Import a statement</a></div>` : ''}</section>`;
+}
+function comparePanel(f) {
+  const p = samePoint(L.txns, L.buckets, ui.month, f.fx, { today: f.today, reach: f.reach }), mon = monthWord(ui.month), prev = monthWord(addMonths(ui.month, -1));
+  const max = Math.max(1, ...p.months.map((m) => m.value)), at = `${p.day} ${monthName(addMonths(ui.month, -1)).slice(0, 3)}`;
+  const say = !p.day ? (f.left.when === 'future' ? 'This month hasn’t started.' : `No bank lines for ${mon} yet.`) : p.diff == null ? '' : Math.abs(p.diff) < 100 ? `The same as ${p.whole ? `in ${prev}` : `by ${at}`}` : `${pounds(Math.abs(p.diff))} ${p.diff > 0 ? 'more' : 'less'} than ${p.whole ? `in ${prev}` : `by ${at}`}`;
+  return `<section class="t-panel t-hero"><span class="t-label">Spent in ${mon}${p.day && !p.whole ? ' so far' : ''}</span><span class="t-value">${p.day ? gbpStr(p.value) : '–'}</span><p class="m-line1">${say}</p>
+    ${p.day ? `<div class="t-cols">${p.months.map((m, i) => `<div class="t-col" ${i === 2 ? 'data-now' : ''}><div><span style="height:${Math.max(0, (m.value / max) * 100)}%"></span></div>${pounds(m.value)}<span class="t-small">${monthName(m.month).slice(0, 3)}</span></div>`).join('')}</div>` : ''}
+    <p class="m-line2">${p.day && !p.whole ? `Each month counted to day ${p.day}. ` : ''}Jersey living and holidays. Renovations and the gîtes are not in it.</p>
+    <details class="m-more" id="pace-more"><summary>Day by day</summary><div class="m-chartbox" id="pace"></div></details></section>`;
+}
+function groupsPanel(f) {
+  return `<section class="t-panel" data-wash="blue"><div class="t-panel-head"><h2>${monthWord(ui.month)}’s buckets</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#budget">All buckets</a></div>
+    ${f.groups.map((g) => `<a class="m-group" href="#budget"><span>${g.name}<span>${pounds(g.spent)} of ${pounds(g.had)}</span></span>${meter(g, g.name)}</a>`).join('')}
+    <p class="m-line2">Ready to assign: <strong class="t-num ${f.b.readyToAssign < 0 ? 't-over' : ''}">${gbpStr(f.b.readyToAssign)}</strong>. ${f.b.readyToAssign < 0 ? 'More has been given to buckets or overspent than has come in.' : 'NatWest money not yet given to a bucket.'}</p></section>`;
+}
 function overview() {
   if (!L.txns.length) return appbar('Overview') + `<section class="t-panel t-empty"><h3>Nothing here yet</h3><p>Download a statement from NatWest International or CMB (OFX, QIF or CSV) and bring it in.</p><div class="t-actions"><a class="t-btn t-btn-primary" href="#import">${icon('upload')}Import a statement</a></div></section>`;
-  const fx = fxo();
-  const b = budgetMonth({ txns: L.txns, buckets: L.buckets, allocations: L.allocations, month: ui.month, fx, ...budgetBase(L.accounts, L.txns, fx) });
+  const f = monthFigures(), { fx, b } = f;
   const bal = balances(L.accounts, L.txns, fx);
   const owners = byOwner(L.txns, ui.month, fx);
-  const toReview = L.txns.filter((t) => t.status === 'review');
+  const n = L.txns.filter((t) => t.status === 'review').length;
   const rate = latestRate(L.settings.rates, 'EUR');
-  const flagged = b.rows.filter((r) => ['over', 'under'].includes(bucketState(r))).sort((a, c) => a.available - c.available).slice(0, 6);
+  const flagged = b.rows.filter((r) => rhythmOf(r.bucket) && ['over', 'under'].includes(bucketState(r))).sort((a, c) => a.available - c.available).slice(0, 6).map(glanceRow);
   const proj = L.projects.filter((p) => !p.done && !isFamily(p)).map((p) => projectReport(p, L.txns, fxo()));
   // The two banks side by side (Stewart, 25 Nov 2026): sterling at NatWest, and
   // the French accounts in pounds so the two can be read together.
@@ -128,32 +168,27 @@ function overview() {
   const held = heldForOthers(new Set(gbpCash.map((r) => r.account.id)), L.txns, L.buckets);
   // Where the month's money went (Stewart, 25 Nov 2026): Jersey living and
   // holidays make the headline; renovations and the gîtes sit beside them.
-  const split = spendingSplit(L.txns, L.buckets, ui.month, fx), mon = monthName(ui.month).split(' ')[0];
+  const split = spendingSplit(L.txns, L.buckets, ui.month, fx), mon = monthWord(ui.month);
   // Money in, the other side of it (Stewart, 25 Nov 2026). The gîtes' yearly
   // figures live in the bookings app, so the Overview shows only this month.
   const inc = moneyIn(L.txns, L.accounts, L.buckets, ui.month, { ...fx, mode: 'day' });
-  const part = (label, v, note, href, link) => `<div class="t-stat"><span class="t-small t-muted">${label}</span><span class="t-value">${gbpStr(v)}</span><span class="t-xs t-faint">${note}</span>${href ? `<a class="t-xs" href="${href}">${link}</a>` : ''}</div>`;
+  const part = (label, v, note, href, link) => `<div class="t-stat"><span class="t-small t-muted">${label}</span><span class="t-value">${gbpStr(v)}</span><span class="t-xs t-faint">${note}</span>${href ? `<a class="t-small" href="${href}">${link}</a>` : ''}</div>`;
   const joint = L.settings.jointView === 'half';
   const ow = joint ? { stewart: owners.stewart + owners.joint / 2, trisha: owners.trisha + owners.joint / 2 } : owners;
   const owMax = Math.max(1, ...Object.values(ow));
   return appbar('Overview', monthNav()) + `
-  ${toReview.length ? `<a class="t-notice t-warn" href="#review" style="text-decoration:none;margin-bottom:var(--s4)">${icon('review')}<span><strong>${toReview.length} transaction${toReview.length === 1 ? '' : 's'} to review.</strong> Check the bucket and whose it was, and they count in the totals properly.</span></a>` : ''}
-  <div class="t-grid t-3">
-    <section class="t-panel t-hero"><span class="t-label">Ready to assign</span><span class="t-value ${b.readyToAssign < 0 ? 't-over' : ''}">${gbpStr(b.readyToAssign)}</span><span class="t-sub">${b.readyToAssign < 0 ? 'More given to buckets or overspent than has come in.' : 'NatWest money not yet given to a bucket.'} The French accounts count only once money moves to NatWest.</span></section>
-    <section class="t-panel t-hero"><span class="t-label">Spent in ${mon}</span><span class="t-value">${gbpStr(split.jersey + split.holiday)}</span><span class="t-sub">Jersey living and holidays. Renovations and the gîtes are split out below.${b.unbucketed ? ` ${gbpStr(-b.unbucketed)} has no bucket yet.` : ''}</span></section>
-    <section class="t-panel t-hero"><span class="t-label">All accounts in pounds</span><span class="t-value">${gbpStr(sum(gbpCash, 'native') - held + sum(eurAcc, 'gbp'))}</span><span class="t-sub">Sterling and French together, on the same terms. ${rate ? `€1 = £${rate.rate.toFixed(4)}, ${L.settings.fxMode === 'today' ? 'today’s rate' : 'rate on each day'} (${longDate(rate.date)}).` : 'No euro rate yet: euro accounts left out.'}</span></section>
+  <div class="m-cols">
+    <div class="m-stack">
+      ${leftPanel(f)}
+      ${groupsPanel(f)}
+      ${flagged.length ? `<section class="t-panel"><div class="t-panel-head"><h2>Buckets to look at</h2></div>${glanceKey}<ul class="t-glance">${flagged.map(glanceLine).join('')}</ul></section>` : ''}
+      ${n ? `<section class="t-panel" data-wash="violet"><a class="m-golink" href="#review"><span><strong>To review</strong><small>${n} payment${n === 1 ? '' : 's'}: check the bucket and whose it was</small></span>${icon('right')}</a></section>` : ''}
+    </div>
+    <div class="m-stack">
+      ${comparePanel(f)}
+      ${billsPanel()}
+    </div>
   </div>
-  <div class="t-grid t-2 m-top-gap">
-    <section class="t-panel t-hero"><span class="t-label">Sterling accounts</span><span class="t-value">${gbpStr(sum(gbpCash, 'native') - held)}</span><span class="t-sub">NatWest, ${gbpCash.length} account${gbpCash.length === 1 ? '' : 's'}${held > 0 ? `, less ${gbpStr(held)} held for our daughter` : ''}. The loan isn’t counted.</span></section>
-    <section class="t-panel t-hero"><span class="t-label">French accounts in pounds</span><span class="t-value">${gbpStr(sum(eurAcc, 'gbp'))}</span><span class="t-sub">${eurAcc.length ? `CMB, ${fmt(sum(eurAcc, 'native'), 'EUR')} at the same rate. Not in Ready to assign until it moves to NatWest.` : 'No French accounts yet.'}${eurUnset ? ` <a href="#settings">${eurUnset === 1 ? 'One balance is' : `${eurUnset} balances are`} not set yet</a>, so this is only the lines brought in.` : ''}</span></section>
-  </div>
-  <section class="t-panel m-top-gap m-inout"><div class="t-panel-head"><h2>Money in, ${mon}</h2><span class="t-small t-muted">In pounds, refunds and our own transfers left out</span></div>
-    <div class="m-split4">
-      ${part('Jersey income', inc.jersey, 'Salary, Social Security, interest and money from family.', '', '')}
-      ${part('Gîte bookings', inc.gites, inc.gitesEUR ? `${fmt(inc.gitesEUR, 'EUR')} at the rate on each day.` : 'Bookings paid into the French accounts.', '#france', 'France')}
-      ${part('Loans', inc.loans, 'Money borrowed into our accounts.', '', '')}
-      ${part('All money in', inc.jersey + inc.gites + inc.loans, 'Everything above together.', '', '')}
-    </div></section>
   <section class="t-panel m-top-gap m-inout"><div class="t-panel-head"><h2>Where ${mon}’s money went</h2><span class="t-small t-muted">In pounds, refunds taken off</span></div>
     <div class="m-split4">
       ${part('Jersey living', split.jersey, 'Bills, food, the car, the children and everyday spending.', '#budget', 'Buckets')}
@@ -161,32 +196,41 @@ function overview() {
       ${part('Renovations', split.renovations, 'Work on the house, by project.', '#projects', 'Projects')}
       ${part('Gîte business', split.business, 'Costs of the gîtes, from either bank.', '#france', 'France')}
     </div></section>
-  <div class="t-grid t-2 m-top-gap">
-    <section class="t-panel"><div class="t-panel-head"><h2>Spending pace</h2><span class="t-small t-muted">${monthName(ui.month).split(' ')[0]} against ${monthName(addMonths(ui.month, -1)).split(' ')[0]}</span></div><div class="m-chartbox" id="pace"></div></section>
-    <section class="t-panel"><div class="t-panel-head"><h2>Whose spending</h2><div class="t-seg" role="group" aria-label="Joint spending"><button data-act="joint" data-v="whole" aria-pressed="${!joint}">Joint apart</button><button data-act="joint" data-v="half" aria-pressed="${joint}">Joint halved</button></div></div>
-      ${Object.entries(ow).map(([k, v]) => `<div class="t-bar-row">${who(k)}<span class="t-num">${gbpStr(v)}</span><div class="t-bar"><span style="width:${(v / owMax) * 100}%;background:var(--${k})"></span></div></div>`).join('')}
-      <p class="t-xs t-faint">Household and holiday spending this month. Gîte business costs are on the France page.</p></section>
-  </div>
-  <div class="t-grid t-2 m-top-gap">
-    <section class="t-panel"><div class="t-panel-head"><h2>Buckets to look at</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#budget">All buckets</a></div>
-      ${flagged.length ? `<ul class="t-list">${flagged.map((r) => `<li class="t-row"><div><div class="t-main-line">${esc(r.bucket.name)}</div><div class="t-meta">${bucketState(r) === 'over' ? 'Overspent' : 'Under its target'} · spent ${gbpStr(-r.activity)}</div></div><span class="t-avail" data-state="${bucketState(r)}">${gbpStr(r.available)}</span></li>`).join('')}</ul>` : '<p class="t-muted t-small">Every bucket is funded. Nothing overspent.</p>'}</section>
-    <section class="t-panel"><div class="t-panel-head"><h2>Accounts</h2>${showSeg()}</div>
-      <ul class="t-list">${bal.rows.map((r) => `<li class="t-row"><div><div class="t-main-line">${esc(r.account.name)}</div><div class="t-meta">${esc(r.account.bank || '')} ${r.account.number_tail ? '••' + esc(r.account.number_tail) : ''} · ${who(r.account.owner)} ${scopeTag(r.account.scope)} ${r.account.anchor ? '' : '<a class="t-tag t-warn" href="#settings" title="The bank file gave no balance. Enter it once in Settings and it stays right.">Balance not set</a>'}</div></div>${amt(r.native, r.account.currency)}</li>`).join('')}</ul></section>
-  </div>
-  ${billsPanel()}
-  <div class="m-top-gap">
-    <section class="t-panel"><div class="t-panel-head"><h2>Projects</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">All projects</a></div>
-      ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paidGBP)}${r.estimate ? ` of ${gbpStr(r.estimateGBP)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'accent'})"></span></div></div>`).join('') + `<p class="t-xs t-faint">Paid so far against the estimate, in pounds${proj.some((r) => r.currency !== 'GBP') ? '; euro estimates at today’s rate' : ''}.</p>` : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
+  <section class="t-panel m-top-gap m-inout"><div class="t-panel-head"><h2>Money in, ${mon}</h2><span class="t-small t-muted">In pounds, refunds and our own transfers left out</span></div>
+    <div class="m-split4">
+      ${part('Jersey income', inc.jersey, 'Salary, Social Security, interest and money from family.', '', '')}
+      ${part('Gîte bookings', inc.gites, inc.gitesEUR ? `${fmt(inc.gitesEUR, 'EUR')} at the rate on each day.` : 'Bookings paid into the French accounts.', '#france', 'France')}
+      ${part('Loans', inc.loans, 'Money borrowed into our accounts.', '', '')}
+      ${part('All money in', inc.jersey + inc.gites + inc.loans, 'Everything above together.', '', '')}
+    </div></section>
+  <div class="m-cols m-top-gap">
+    <div class="m-stack">
+      <section class="t-panel" data-wash="blue"><div class="t-hero"><h2>All accounts in pounds</h2><span class="t-value">${gbpStr(sum(gbpCash, 'native') - held + sum(eurAcc, 'gbp'))}</span><span class="t-sub">${rate ? `€1 = £${rate.rate.toFixed(4)}, ${L.settings.fxMode === 'today' ? 'today’s rate' : 'rate on each day'} (${longDate(rate.date)}).` : 'No euro rate yet: euro accounts left out.'}</span></div>
+        <div class="t-grid t-2 m-top-gap">
+          ${part('Sterling accounts', sum(gbpCash, 'native') - held, `NatWest, ${gbpCash.length} account${gbpCash.length === 1 ? '' : 's'}${held > 0 ? `, less ${gbpStr(held)} held for our daughter` : ''}. The loan isn’t counted.`, '', '')}
+          ${part('French accounts', sum(eurAcc, 'gbp'), `${eurAcc.length ? `CMB, ${fmt(sum(eurAcc, 'native'), 'EUR')} at the same rate. Not in Ready to assign until it moves to NatWest.` : 'No French accounts yet.'}${eurUnset ? ` <a href="#settings">${eurUnset === 1 ? 'One balance is' : `${eurUnset} balances are`} not set yet</a>, so this is only the lines brought in.` : ''}`, '', '')}
+        </div></section>
+      <section class="t-panel"><div class="t-panel-head m-wrap"><h2>Accounts</h2>${showSeg()}</div>
+        <ul class="t-list">${bal.rows.map((r) => `<li class="t-row"><div><div class="t-main-line">${esc(r.account.name)}</div><div class="t-meta">${esc(r.account.bank || '')} ${r.account.number_tail ? '••' + esc(r.account.number_tail) : ''} · ${who(r.account.owner)} ${scopeTag(r.account.scope)} ${r.account.anchor ? '' : '<a class="t-tag t-warn" href="#settings" title="The bank file gave no balance. Enter it once in Settings and it stays right.">Balance not set</a>'}</div></div>${amt(r.native, r.account.currency)}</li>`).join('')}</ul></section>
+    </div>
+    <div class="m-stack">
+      <section class="t-panel" data-wash="violet"><div class="t-panel-head m-wrap"><h2>Whose spending</h2><div class="t-seg" role="group" aria-label="Joint spending"><button data-act="joint" data-v="whole" aria-pressed="${!joint}">Joint apart</button><button data-act="joint" data-v="half" aria-pressed="${joint}">Joint halved</button></div></div>
+        ${Object.entries(ow).map(([k, v]) => `<div class="t-bar-row">${who(k)}<span class="t-num">${gbpStr(v)}</span><div class="t-bar"><span style="width:${(v / owMax) * 100}%;background:var(--${k})"></span></div></div>`).join('')}
+        <p class="t-xs t-faint">Household and holiday spending this month. Gîte business costs are on the France page.</p></section>
+      <section class="t-panel"><div class="t-panel-head"><h2>Projects</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">All projects</a></div>
+        ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paidGBP)}${r.estimate ? ` of ${gbpStr(r.estimateGBP)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'mark'})"></span></div></div>`).join('') + `<p class="t-xs t-faint">Paid so far against the estimate, in pounds${proj.some((r) => r.currency !== 'GBP') ? '; euro estimates at today’s rate' : ''}.</p>` : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
+    </div>
   </div>`;
 }
-after.overview = () => { const el = $('#pace'); if (el) drawPace(el); };
+// The day-by-day chart draws when it is opened: it needs its box's width.
+after.overview = () => { const d = $('#pace-more'); if (!d) return; d.open = !!ui.pace; if (d.open) drawPace($('#pace')); d.addEventListener('toggle', () => { ui.pace = d.open; if (d.open) drawPace($('#pace')); }); };
 
 function drawPace(el) {
-  const fx = fxo(), inc = new Set(L.buckets.filter((b) => b.kind === 'income').map((b) => b.id));
-  const p = pacing(L.txns, ui.month, fx, inc);
-  const W = 560, H = 220, pl = 52, pr = 12, pt = 12, pb = 26, days = Math.max(p.current.length, p.previous.length);
-  const isNow = ui.month === monthOf(todayISO()), today = +todayISO().slice(8);
-  const cur = isNow ? p.current.slice(0, today) : p.current;
+  const fx = fxo(), p = { current: spendByDay(L.txns, L.buckets, ui.month, fx), previous: spendByDay(L.txns, L.buckets, addMonths(ui.month, -1), fx) };
+  const W = Math.max(280, el.clientWidth || 560), H = 220, pl = 52, pr = 12, pt = 12, pb = 26, days = Math.max(p.current.length, p.previous.length);
+  // This month's line stops where the bank lines do.
+  const reach = linesReach(L.txns, L.accounts) || '', now = monthOf(todayISO());
+  const cur = ui.month < now ? p.current : monthOf(reach) === ui.month ? p.current.slice(0, +reach.slice(8)) : [];
   const max = Math.max(100, ...cur, ...p.previous) * 1.08;
   const x = (i) => pl + (i / (days - 1)) * (W - pl - pr), y = (v) => pt + (1 - v / max) * (H - pt - pb);
   const line = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
@@ -195,11 +239,11 @@ function drawPace(el) {
     ${ticks.map((t) => `<line class="t-grid-line" x1="${pl}" x2="${W - pr}" y1="${y(t)}" y2="${y(t)}"/><text class="t-axis" x="${pl - 6}" y="${y(t) + 4}" text-anchor="end">£${Math.round(t / 100).toLocaleString('en-GB')}</text>`).join('')}
     ${[1, 8, 15, 22, days].map((d) => `<text class="t-axis" x="${x(d - 1)}" y="${H - 6}" text-anchor="middle">${d}</text>`).join('')}
     <path d="${line(p.previous)}" fill="none" stroke="var(--ink-3)" stroke-width="2" stroke-dasharray="4 4"/>
-    <path d="${line(cur)}" fill="none" stroke="var(--accent)" stroke-width="2"/>
-    ${cur.length ? `<circle cx="${x(cur.length - 1)}" cy="${y(cur[cur.length - 1])}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>` : ''}
+    <path d="${line(cur)}" fill="none" stroke="var(--mark)" stroke-width="2.5"/>
+    ${cur.length ? `<circle cx="${x(cur.length - 1)}" cy="${y(cur[cur.length - 1])}" r="4" fill="var(--mark)" stroke="var(--surface)" stroke-width="2"/>` : ''}
     <line id="pace-x" x1="0" x2="0" y1="${pt}" y2="${H - pb}" stroke="var(--ink-3)" stroke-width="1" opacity="0"/>
     <rect x="${pl}" y="${pt}" width="${W - pl - pr}" height="${H - pt - pb}" fill="transparent" id="pace-hit"/>
-  </svg><div class="t-legend"><span><i style="background:var(--accent)"></i>This month</span><span><i style="background:var(--ink-3)"></i>Last month</span></div>`;
+  </svg><div class="t-legend"><span><i style="background:var(--mark)"></i>This month</span><span><i style="background:var(--ink-3)"></i>Last month</span></div>`;
   const svg = el.querySelector('svg'), hit = el.querySelector('#pace-hit'), xl = el.querySelector('#pace-x'), tip = $('#tip');
   const move = (e) => {
     const r = svg.getBoundingClientRect(), sx = ((e.clientX - r.left) / r.width) * W;
@@ -249,25 +293,53 @@ function review() {
   }).join('')}</div>${q.length > 20 ? `<p class="t-muted t-small m-top-gap">Showing the newest 20 of ${q.length}. Confirm these and the next ones appear.</p>` : ''}`;
 }
 
-// ---------- budget ----------
+// ---------- buckets ----------
+// Every bucket on one line, in three groups by how its money goes out. "Set
+// amounts" swaps the lines for boxes to type in, for the start of a month.
 function budget() {
-  const b = budgetMonth({ txns: L.txns, buckets: L.buckets, allocations: L.allocations, month: ui.month, fx: fxo(), ...budgetBase(L.accounts, L.txns, fxo()) });
-  const groups = {};
-  b.rows.filter((r) => r.bucket.kind === 'spend').forEach((r) => (groups[r.bucket.group] ||= []).push(r));
-  const total = (rs, k) => rs.reduce((s, r) => s + r[k], 0);
-  return appbar('Buckets', monthNav()) + `
+  const f = monthFigures(), { b, groups, notOurs } = f, mon = monthWord(ui.month), shown = notOurs ? [...groups, notOurs] : groups;
+  const WASH = { fixed: 'data-wash="blue"', flexible: 'data-wash="teal"', now: 'data-wash="violet"', other: '' };
+  const head = appbar('Buckets', monthNav()) + `
   <div class="t-grid t-3">
     <section class="t-panel t-hero"><span class="t-label">Ready to assign</span><span class="t-value ${b.readyToAssign < 0 ? 't-over' : ''}">${gbpStr(b.readyToAssign)}</span><span class="t-sub">NatWest money only. The French accounts count once money moves to NatWest.</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Assigned this month</span><span class="t-value">${gbpStr(b.assigned)}</span><span class="t-small t-muted">Income ${gbpStr(b.income)}</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Spent this month</span><span class="t-value">${gbpStr(-b.spent)}</span><span class="t-small ${b.overspent.length ? 't-over' : 't-muted'}">${b.overspent.length ? `${b.overspent.length} bucket${b.overspent.length === 1 ? '' : 's'} overspent` : 'Nothing overspent'}</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Put in buckets</span><span class="t-value">${gbpStr(b.assigned)}</span><span class="t-small t-muted">Income ${gbpStr(b.income)}</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Spent</span><span class="t-value">${gbpStr(-b.spent)}</span><span class="t-small ${b.overspent.length ? 't-over' : 't-muted'}">${b.overspent.length ? `${b.overspent.length} bucket${b.overspent.length === 1 ? '' : 's'} overspent` : 'Nothing overspent'}</span></section>
   </div>
-  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>${monthName(ui.month)}</h2><div class="t-actions"><button class="t-btn t-btn-secondary t-btn-sm" data-act="add-bucket">${icon('plus')}Add a bucket</button><button class="t-btn t-btn-secondary t-btn-sm" data-act="copy-last">Assign same as last month</button></div></div>
-  <div class="t-table-wrap"><table class="t-table"><thead><tr><th>Bucket</th><th class="t-r">Assigned</th><th class="t-r">Spent</th><th class="t-r">Available</th></tr></thead><tbody>
-  ${Object.entries(groups).map(([g, rs]) => `<tr class="t-group"><td>${esc(g)}</td><td class="t-r t-num">${gbpStr(total(rs, 'assigned'))}</td><td class="t-r t-num">${gbpStr(-total(rs, 'activity'))}</td><td class="t-r t-num">${gbpStr(total(rs, 'available'))}</td></tr>` + rs.map((r) => `<tr><td>${esc(r.bucket.name)}${r.bucket.target ? `<div class="t-xs t-faint">Target ${gbpStr(r.bucket.target)} a month</div>` : ''}</td>
-    <td class="t-r"><input class="t-input t-num m-assign" inputmode="decimal" aria-label="Assigned to ${esc(r.bucket.name)}" data-assign="${r.bucket.id}" value="${r.assigned ? (r.assigned / 100).toFixed(2) : ''}" placeholder="0.00"></td>
-    <td class="t-r t-num"><a href="#txns" data-act="filter-bucket" data-id="${r.bucket.id}" style="color:inherit">${gbpStr(-r.activity)}</a></td>
-    <td class="t-r"><span class="t-avail" data-state="${bucketState(r)}">${gbpStr(r.available)}</span></td></tr>`).join('')).join('')}
-  </tbody></table></div><p class="t-xs t-faint m-top-gap">All in pounds. Euro spending during France holidays is converted at ${L.settings.fxMode === 'today' ? 'today’s rate' : 'the rate on each day'}. Gîte business spending is not in these buckets.</p></section>`;
+  <div class="t-actions m-top-gap">${ui.setting ? `<button class="t-btn t-btn-primary" data-act="amounts-done">${icon('check')}Done</button><button class="t-btn t-btn-secondary" data-act="copy-last">Same as last month</button>` : `<button class="t-btn t-btn-primary" data-act="set-amounts">Set ${mon}’s amounts</button><button class="t-btn t-btn-secondary" data-act="add-bucket">${icon('plus')}Add a bucket</button>`}</div>`;
+  const foot = `<p class="t-xs t-faint m-top-gap">All in pounds. Euro spending during France holidays is converted at ${L.settings.fxMode === 'today' ? 'today’s rate' : 'the rate on each day'}. Gîte business spending is not in these buckets.</p>`;
+  if (ui.setting) {
+    // What each usually takes: its spending over the three months before, averaged.
+    const back = [1, 2, 3].map((k) => monthActivity(L.txns, L.buckets, addMonths(ui.month, -k), f.fx).spend);
+    const usual = (id) => Math.max(0, -back.reduce((s, m) => s + (m[id] || 0), 0) / 3);
+    return head + `<div class="m-stack m-top-gap">${shown.filter((g) => g.rows.length).map((g) => `<section class="t-panel" ${WASH[g.id]}><div class="t-panel-head"><h2>${g.name}</h2><span class="t-small t-muted">${g.note}</span></div>
+      ${g.rows.map((r) => `<label class="m-set"><span>${esc(r.bucket.name)}<small>About ${pounds(usual(r.bucket.id))} a month lately${r.bucket.target ? `, target ${pounds(r.bucket.target)}` : ''}${r.carried ? `, ${pounds(r.carried)} carried in` : ''}</small></span><input class="t-input t-num" inputmode="decimal" aria-label="Amount for ${esc(r.bucket.name)}" data-assign="${r.bucket.id}" value="${r.assigned ? (r.assigned / 100).toFixed(2) : ''}" placeholder="0.00"></label>`).join('')}</section>`).join('')}</div>${foot}`;
+  }
+  const panel = (g) => {
+    const busy = g.rows.filter((r) => !r.quiet), quiet = g.rows.filter((r) => r.quiet);
+    return `<section class="t-panel" ${WASH[g.id]}><div class="t-panel-head"><h2>${g.name}</h2><span class="t-num"><strong>${pounds(g.spent)}</strong> of ${pounds(g.had)}</span></div><p class="t-small t-muted">${g.note}</p>
+      ${busy.length ? `${glanceKey}<ul class="t-glance">${busy.map(glanceLine).join('')}</ul>` : ''}
+      ${quiet.length ? `<details class="m-more"><summary>${quiet.length} not used in ${mon}</summary><ul class="t-glance">${quiet.map(glanceLine).join('')}</ul></details>` : ''}</section>`;
+  };
+  const [fixed, flex, now] = groups, has = (g) => g && g.rows.length;
+  return head + `<div class="m-cols m-top-gap"><div class="m-stack">${has(flex) ? panel(flex) : ''}</div><div class="m-stack">${[fixed, now, notOurs].filter(has).map(panel).join('')}</div></div>${foot}`;
+}
+function openBucket(id) {
+  const f = monthFigures(), row = f.b.rows.find((r) => r.bucket.id === id); if (!row) return;
+  const r = glanceRow(row), b = r.bucket, mon = monthWord(ui.month), cur = rhythmOf(b);
+  sheet(esc(b.name), `<div class="t-form">
+    <div class="m-sub3">${[['Spent', gbpStr(r.spent)], ['Budget', gbpStr(r.had)], [r.available < 0 ? 'Overspent' : 'Left', gbpStr(Math.abs(r.available)), r.available < 0 ? 't-over' : '']].map(([l, v, c = '']) => `<div class="t-stat"><span class="t-small t-muted">${l}</span><span class="t-value ${c}">${v}</span></div>`).join('')}</div>
+    <label class="t-field"><span>Put in for ${monthName(ui.month)}</span><input class="t-input t-num" inputmode="decimal" id="bo-amount" value="${r.assigned ? (r.assigned / 100).toFixed(2) : ''}" placeholder="0.00"><span class="t-help">${r.carried ? `Plus ${gbpStr(r.carried)} carried in from last month.` : 'Nothing was carried in from last month.'}${b.target ? ` Its target is ${gbpStr(b.target)} a month.` : ''}</span></label>
+    ${cur ? `<div class="t-field"><span>How this money goes out</span><div class="t-seg" role="group" aria-label="How this money goes out" id="bo-rhythm">${RHYTHMS.map((k) => `<button type="button" data-edit-who="${k.id}" aria-pressed="${cur === k.id}">${k.name}</button>`).join('')}</div><span class="t-help">Fixed is much the same every month. Flexible counts towards what is left per day. Now and then doesn’t come every month.</span></div>` : ''}
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-open-bucket" data-id="${id}">Save</button><a class="t-btn t-btn-secondary" href="#txns" data-act="filter-bucket" data-id="${id}">See ${mon}’s payments</a></div></div>`);
+}
+function saveOpenBucket(id) {
+  const b = bucket(id), raw = $('#bo-amount').value.trim(), amount = raw ? parseAmount(raw) : 0;
+  if (amount == null) { toast('That amount isn’t a number.'); return; }
+  const pick = $('#bo-rhythm [aria-pressed="true"]')?.dataset.editWho, changes = {};
+  if (pick && pick !== rhythmOf(b)) { b.rhythm = pick; changes.buckets = { upsert: [b] }; }
+  const key = `${ui.month}|${id}`; let a = L.allocations.find((x) => x.id === key);
+  if (amount !== (a?.amount || 0)) { if (!a) { a = { id: key, month: ui.month, bucket_id: id, amount: 0 }; L.allocations.push(a); } a.amount = amount; changes.allocations = { upsert: [a] }; }
+  closeSheet(); if (Object.keys(changes).length) commit(changes, `${b.name} saved`);
 }
 
 // ---------- transactions ----------
@@ -523,9 +595,9 @@ function projectsPage(kind) {
   return appbar(fam ? 'Family' : 'Projects', `<button class="t-btn t-btn-primary" data-act="new-project" data-kind="${kind}">${icon('plus')}${fam ? 'Add a trip or course' : 'Add a project'}</button>`) + `
   ${fam ? '<p class="t-small t-muted" style="margin-bottom:var(--s4)">Trips and the children’s university costs, each itemised with its own total. House renovations are on Projects.</p>' : ''}
   <div class="t-grid t-3">
-    <section class="t-panel t-hero"><span class="t-label">Paid so far</span><span class="t-value">${gbpStr(totP)}</span><span class="t-sub">${fam ? `Across ${live.length} trip${live.length === 1 ? '' : 's'} and course${live.length === 1 ? '' : 's'}.` : `Across ${live.length} project${live.length === 1 ? '' : 's'} on the go.`}</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Estimated</span><span class="t-value">${gbpStr(totE)}</span>${anyEuro ? '<span class="t-xs t-faint">Euro projects at today’s rate.</span>' : ''}</section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">${totP > totE && totE ? 'Over the estimate by' : 'Still to pay'}</span><span class="t-value ${totP > totE && totE ? 't-over' : ''}">${totE ? gbpStr(Math.abs(totE - totP)) : '–'}</span>${totE ? '' : '<span class="t-xs t-faint">Add estimates to see what is left.</span>'}</section>
+    <section class="t-panel t-hero" data-wash="teal"><span class="t-label">Paid so far</span><span class="t-value">${gbpStr(totP)}</span><span class="t-sub">${fam ? `Across ${live.length} trip${live.length === 1 ? '' : 's'} and course${live.length === 1 ? '' : 's'}.` : `Across ${live.length} project${live.length === 1 ? '' : 's'} on the go.`}</span></section>
+    <section class="t-panel t-stat" data-wash="blue"><span class="t-small t-muted">Estimated</span><span class="t-value">${gbpStr(totE)}</span>${anyEuro ? '<span class="t-xs t-faint">Euro projects at today’s rate.</span>' : ''}</section>
+    <section class="t-panel t-stat" data-wash="sand"><span class="t-small t-muted">${totP > totE && totE ? 'Over the estimate by' : 'Still to pay'}</span><span class="t-value ${totP > totE && totE ? 't-over' : ''}">${totE ? gbpStr(Math.abs(totE - totP)) : '–'}</span>${totE ? '' : '<span class="t-xs t-faint">Add estimates to see what is left.</span>'}</section>
   </div>
   ${reps.length ? '' : `<section class="t-panel t-empty m-top-gap"><h3>Nothing here yet</h3><p>${fam ? 'Add a trip or a university course, then tag its bank lines with it when you review them.' : 'Add a project, then tag its bank lines with it when you review them.'}</p></section>`}
   <p class="t-small t-muted m-top-gap">Tag a bank line with a ${fam ? 'trip or course' : 'project'} when you review it, or split a receipt across projects. Pick the item it paid for below. Anything paid another way (cash, a card not brought in here) goes in with “Add a payment”.</p>
@@ -700,7 +772,7 @@ function france() {
   const cellDay = (eur, gbp) => `<td class="t-r"><span class="t-amt"><span class="t-orig">${fmt(eur, 'EUR')}</span>${L.settings.show !== 'orig' ? `<span class="t-gbp">${fmt(gbp)} on the day</span>` : ''}</span></td>`;
   return appbar('France', `<div class="m-month"><button class="t-icon-btn" data-act="year" data-d="-1" aria-label="Previous year">${icon('left')}</button><strong>${ui.year}</strong><button class="t-icon-btn" data-act="year" data-d="1" aria-label="Next year">${icon('right')}</button></div>`) + `
   <p class="t-small t-muted" style="margin-bottom:var(--s4)">The CMB accounts are the gîtes’ money. Everything spent from them is a gîte cost unless it falls in your holiday dates, when it counts as joint holiday spending instead. Euros are exact (the bank’s figures, for URSSAF and the accountant); pounds use the rate on each day.</p>
-  <section class="t-panel"><div class="t-panel-head"><h2>Month by month</h2>${showSeg()}</div><div class="t-table-wrap"><table class="t-table"><thead><tr><th>Month</th><th class="t-r">In</th><th class="t-r">Costs</th><th class="t-r">Net</th></tr></thead><tbody>
+  <section class="t-panel"><div class="t-panel-head m-wrap"><h2>Month by month</h2>${showSeg()}</div><div class="t-table-wrap"><table class="t-table"><thead><tr><th>Month</th><th class="t-r">In</th><th class="t-r">Costs</th><th class="t-r">Net</th></tr></thead><tbody>
   ${rows.length ? rows.map((r) => `<tr><td>${monthName(r.month).split(' ')[0]}</td>${cellDay(r.in, r.inGBP)}${cellDay(r.out, r.outGBP)}${cellDay(r.in + r.out, r.inGBP + r.outGBP)}</tr>`).join('') : `<tr><td colspan="4" class="t-muted">No gîte transactions in ${ui.year}.</td></tr>`}
   </tbody>${rows.length ? `<tfoot><tr><td>Year</td>${cellDay(tot.in, tot.inGBP)}${cellDay(tot.out, tot.outGBP)}${cellDay(tot.in + tot.out, tot.inGBP + tot.outGBP)}</tr></tfoot>` : ''}</table></div>
   <p class="t-xs t-faint m-top-gap">Bank lines only. Vrbo pays out net of commission, so “In” here is what reached CMB, not the gross turnover URSSAF counts. The gross figures stay on the owner page.</p></section>
@@ -729,7 +801,7 @@ function billsPanel() {
     : d.rows.length
       ? `<p class="t-small">Hold back <strong class="t-num">${gbpStr(d.gbp)}</strong> for ${d.rows.length} bill${d.rows.length === 1 ? '' : 's'}${d.missingRate ? ' (euro bills left out: no rate yet)' : ''}.</p><ul class="t-list">${d.rows.slice(0, 6).map(dueRow).join('')}</ul>${d.rows.length > 6 ? `<p class="t-xs t-faint">And ${d.rows.length - 6} more on the Bills page.</p>` : ''}`
       : '<p class="t-muted t-small">Nothing due in the next 60 days.</p>';
-  return `<div class="m-top-gap"><section class="t-panel"><div class="t-panel-head"><h2>Bills due in the next 60 days</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#bills">All bills</a></div>${body}</section></div>`;
+  return `<section class="t-panel" data-wash="sand"><div class="t-panel-head"><h2>Bills due in the next 60 days</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#bills">All bills</a></div>${body}</section>`;
 }
 function bills() {
   const today = todayISO(), y = ui.year, fx = fxo(), live = liveBills();
@@ -750,9 +822,9 @@ function bills() {
   const next = (b) => billDates([b], L.txns, { from: today, to: `${+today.slice(0, 4) + 2}-12-31`, today }).find((r) => r.status !== 'paid' && r.status !== 'skipped');
   return head + `
   <div class="t-grid t-3">
-    <section class="t-panel t-hero"><span class="t-label">Due in the next 60 days</span><span class="t-value">${gbpStr(ahead.gbp)}</span><span class="t-sub">${ahead.rows.length} bill${ahead.rows.length === 1 ? '' : 's'} still to pay, in pounds at today’s rate${ahead.rows.some((r) => r.status === 'overdue') ? ', including some whose date has passed with no payment seen' : ''}.</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Put aside each month</span><span class="t-value">${gbpStr(aside.total)}</span><span class="t-xs t-faint">Every bill spread over the months between its dates.</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Paid in ${y}</span><span class="t-value">${gbpStr(paidYear)}</span><span class="t-xs t-faint">${leftYear ? `${gbpStr(leftYear)} still to come or not seen paid.` : 'Nothing left this year.'}</span></section>
+    <section class="t-panel t-hero" data-wash="teal"><span class="t-label">Due in the next 60 days</span><span class="t-value">${gbpStr(ahead.gbp)}</span><span class="t-sub">${ahead.rows.length} bill${ahead.rows.length === 1 ? '' : 's'} still to pay, in pounds at today’s rate${ahead.rows.some((r) => r.status === 'overdue') ? ', including some whose date has passed with no payment seen' : ''}.</span></section>
+    <section class="t-panel t-stat" data-wash="blue"><span class="t-small t-muted">Put aside each month</span><span class="t-value">${gbpStr(aside.total)}</span><span class="t-xs t-faint">Every bill spread over the months between its dates.</span></section>
+    <section class="t-panel t-stat" data-wash="sand"><span class="t-small t-muted">Paid in ${y}</span><span class="t-value">${gbpStr(paidYear)}</span><span class="t-xs t-faint">${leftYear ? `${gbpStr(leftYear)} still to come or not seen paid.` : 'Nothing left this year.'}</span></section>
   </div>
   <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Month by month</h2><button class="t-btn t-btn-primary t-btn-sm" data-act="new-bill">${icon('plus')}Add a bill</button></div>
     <p class="m-cal-key t-xs">${['paid', 'soon', 'overdue', 'upcoming'].map((s) => `<span class="m-cal-bill" data-state="${s}"><span class="m-cal-day"></span>${DUE_STATE[s][0]}</span>`).join('')}</p>
@@ -853,9 +925,9 @@ function subs() {
   const regular = list(false), once = list(true);
   return appbar('Subscriptions', `<button class="t-btn t-btn-primary" data-act="new-sub">${icon('plus')}Add</button>`) + `
   <div class="t-grid t-3">
-    <section class="t-panel t-hero"><span class="t-label">Each month</span><span class="t-value">${gbpStr(tot.month)}</span><span class="t-sub">${active.length} active, yearly ones spread over the year, in pounds at today’s rate.${tot.missingRate ? ' Some are left out: no exchange rate yet.' : ''}</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Each year</span><span class="t-value">${gbpStr(tot.year)}</span><span class="t-xs t-faint">If you keep them all.</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Next 31 days</span><span class="t-value">${gbpStr(tot.soon)}</span><span class="t-xs t-faint">${tot.soonCount} payment${tot.soonCount === 1 ? '' : 's'} due.</span></section>
+    <section class="t-panel t-hero" data-wash="teal"><span class="t-label">Each month</span><span class="t-value">${gbpStr(tot.month)}</span><span class="t-sub">${active.length} active, yearly ones spread over the year, in pounds at today’s rate.${tot.missingRate ? ' Some are left out: no exchange rate yet.' : ''}</span></section>
+    <section class="t-panel t-stat" data-wash="blue"><span class="t-small t-muted">Each year</span><span class="t-value">${gbpStr(tot.year)}</span><span class="t-xs t-faint">If you keep them all.</span></section>
+    <section class="t-panel t-stat" data-wash="sand"><span class="t-small t-muted">Next 31 days</span><span class="t-value">${gbpStr(tot.soon)}</span><span class="t-xs t-faint">${tot.soonCount} payment${tot.soonCount === 1 ? '' : 's'} due.</span></section>
   </div>
   <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Active</h2></div>${active.length ? `<ul class="t-list">${active.map(subRow).join('')}</ul>` : '<p class="t-muted t-small">None yet. Add one, or pick from the ones found in your bank lines below.</p>'}</section>
   ${gone.length ? `<section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Cancelled</h2></div><ul class="t-list">${gone.map(subRow).join('')}</ul></section>` : ''}
@@ -947,7 +1019,7 @@ function settings() {
   </div>`;
 }
 function more() {
-  return appbar('More') + `<section class="t-panel"><ul class="t-list">${VIEWS.filter(([id]) => !PHONE.includes(id)).map(([id, l, i]) => `<li class="t-row t-clickable" onclick="location.hash='${id}'"><a href="#${id}" style="display:flex;gap:var(--s3);align-items:center;color:inherit;text-decoration:none;font-weight:600">${icon(i)}${l}</a></li>`).join('')}</ul></section>`;
+  return appbar('More') + `<section class="t-panel"><ul class="t-list m-menu">${VIEWS.filter(([id]) => !PHONE.includes(id)).map(([id, l, i]) => `<li><a href="#${id}">${icon(i)}${l}</a></li>`).join('')}</ul></section>`;
 }
 
 // ---------- sheet & toast ----------
@@ -985,7 +1057,7 @@ document.addEventListener('click', (e) => {
     case 'add-split': { const t = L.txns.find((x) => x.id === $('[data-act=save-txn]').dataset.id); $('#splits').insertAdjacentHTML('beforeend', splitRow({}, $('#splits').children.length, t)); break; }
     case 'add-rline': $('#rlines').insertAdjacentHTML('beforeend', splitRow({}, $('#rlines').children.length, { scope: 'household' })); break;
     case 'close': closeSheet(); break;
-    case 'filter-bucket': ui.bucket = id; ui.q = ''; ui.acc = ''; break;
+    case 'filter-bucket': ui.bucket = id; ui.q = ''; ui.acc = ''; ui.reviewOnly = false; closeSheet(); break;
     case 'do-import': doImport(+el.dataset.i); break;
     case 'drop-pend': ui.pending.splice(+el.dataset.i, 1); render(); break;
     case 'undo-import': undoImport(id); break;
@@ -995,6 +1067,10 @@ document.addEventListener('click', (e) => {
     case 'del-receipt': { const r = L.receipts.find((x) => x.id === id); if (!confirm(`Delete the ${r.merchant} receipt?`)) break; const t = L.txns.find((x) => x.receipt_id === id); if (t) { t.receipt_id = null; t.splits = null; } L.receipts = L.receipts.filter((x) => x.id !== id); commit({ receipts: { delete: [id] }, txns: { upsert: t ? [t] : [] } }, 'Receipt deleted'); break; }
     case 'match-receipt': { const r = L.receipts.find((x) => x.id === id), t = L.txns.find((x) => x.id === el.dataset.t); const ch = { txns: { upsert: [] }, receipts: { upsert: [] } }; applyReceipt(r, t, ch); commit(ch, 'Matched'); break; }
     case 'copy-last': copyLastMonth(); break;
+    case 'set-amounts': ui.setting = true; if (ui.view === 'budget') render(); else location.hash = 'budget'; break;
+    case 'amounts-done': ui.setting = false; render(); break;
+    case 'open-bucket': openBucket(id); break;
+    case 'save-open-bucket': saveOpenBucket(id); break;
     case 'new-holiday': holidaySheet(); break;
     case 'save-holiday': saveHoliday(); break;
     case 'del-holiday': L.holidays = L.holidays.filter((h) => h.id !== id); reclassifyFrench(); commit({ holidays: { delete: [id] }, txns: { upsert: L.txns.filter((t) => acct(t.account_id)?.scope === 'business') } }, 'Holiday removed'); break;

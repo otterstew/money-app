@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Money</title>
 <meta name="description" content="Stewart and Trisha's household money: accounts, buckets, receipts and the French gîtes.">
-<meta name="theme-color" content="#0b6e4f">
+<meta name="theme-color" content="#f0f3f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f171b" media="(prefers-color-scheme: dark)">
 <script>
 /* Colours follow Sea Glass (More → Colours), not the phone. Sea Glass keeps the choice
    in a cookie on thewishingstream.com, which every app here can read. No cookie, or
@@ -33,21 +34,21 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&family=Spline+Sans+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="design/money.css">
 <style>
-/* App CSS after the Tally block: layout only, every value from a token. */
+/* App CSS after the design block: layout only, every value from a token. */
 .m-filters{display:grid;gap:var(--s2);grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-bottom:var(--s4)}
 .m-filters .m-search{grid-column:1/-1}
 @media (min-width:900px){.m-filters{grid-template-columns:2fr repeat(4,minmax(0,1fr))}.m-filters .m-search{grid-column:auto}}
 .m-month{display:flex;align-items:center;gap:var(--s1)}
-.m-month strong{min-width:9.5em;text-align:center}
+.m-month strong{min-width:7.5em;text-align:center}
+@media (max-width:599px){.t-appbar:has(.m-month){gap:0}.m-month{gap:0;margin-right:-12px}.m-month strong{min-width:0}}
 .m-review{display:grid;gap:var(--s3)}
 .m-review .t-panel{display:grid;gap:var(--s3)}
 .m-review-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s3);align-items:start}
 .m-review-fields{display:grid;gap:var(--s3);grid-template-columns:minmax(0,1fr)}
 @media (min-width:720px){.m-review-fields{grid-template-columns:2fr 1fr 1fr}}
-.m-assign{width:110px}
 .m-lines{display:grid;gap:var(--s2)}
 .m-line{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:var(--s2)}
 .m-line .t-select{grid-column:1/-1}
@@ -60,7 +61,7 @@
    "£55,862.04"), never past the design's hero size. */
 .t-hero{container-type:inline-size;min-width:0}
 .t-hero .t-value{font-size:min(var(--t-hero),14cqi);overflow-wrap:anywhere}
-.m-split{display:flex;flex-wrap:wrap;gap:var(--s4) var(--s8)}
+.m-split{display:flex;flex-wrap:wrap;gap:var(--s4) var(--s4)} .m-split>.t-stat{flex:1 1 28%}
 .m-split4{display:grid;gap:var(--s4) var(--s6);grid-template-columns:repeat(2,minmax(0,1fr))}
 @media (min-width:900px){.m-split4{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .m-split4 .t-value{overflow-wrap:anywhere}
@@ -92,16 +93,40 @@
 .m-cal-name>span{font-weight:400}
 .m-cal-day{display:inline-grid;place-items:center;min-width:28px;height:28px;border-radius:var(--r-sm);background:var(--surface-2);color:var(--ink-2);font-weight:600;font-size:var(--t-xs)}
 .m-cal-bill[data-state="paid"] .m-cal-day{background:var(--ok-soft);color:var(--ok)}
-.m-cal-bill[data-state="soon"] .m-cal-day{background:var(--accent-soft);color:var(--accent)}
+.m-cal-bill[data-state="soon"] .m-cal-day{background:var(--accent);color:var(--on-accent)}
 .m-cal-bill[data-state="overdue"] .m-cal-day{background:var(--warn-soft);color:var(--warn)}
 .m-cal-key{display:flex;flex-wrap:wrap;gap:var(--s3);margin:0 0 var(--s3);color:var(--ink-2)}
 .m-cal-key .m-cal-bill{display:inline-flex;gap:var(--s1);padding:0;background:none;cursor:default}
 .m-cal-key .m-cal-day{min-width:14px;height:14px}
+.m-cal-key [data-state="paid"] .m-cal-day{background:var(--ok)} .m-cal-key [data-state="overdue"] .m-cal-day{background:var(--warn)} .m-cal-key [data-state="upcoming"] .m-cal-day{background:var(--edge)}
 /* Subscriptions: price over its period, and the two choices under a found one. */
 .m-sub-amt{display:grid;justify-items:end;gap:2px}
 .m-sub-acts{grid-column:1/-1}
 .m-sub-h{font-size:var(--t-md);margin:var(--s4) 0 0}
+.m-wrap{flex-wrap:wrap}
+@media (max-width:719px){.t-grid.t-3{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3)}.t-grid.t-3>.t-hero{grid-column:1/-1}}
+.t-stat{container-type:inline-size;min-width:0} .t-stat .t-value{font-size:min(var(--t-xl),16cqi)}
 .t-field[hidden]{display:none}
+/* Overview and Buckets, 30 Dec 2026: panels in two even columns on a wide screen,
+   each column its own stack, so a short panel leaves no hole beside a tall one. */
+.m-stack{display:grid;gap:var(--s3);grid-template-columns:minmax(0,1fr)}
+@media (min-width:1000px){.m-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s4);align-items:start}.m-stack{gap:var(--s4)}}
+@media (max-width:999px){.m-cols{display:grid;gap:var(--s3);grid-template-columns:minmax(0,1fr)}}
+.t-main .m-top-gap.t-panel,.t-main .t-grid.m-top-gap{margin-top:var(--s4)}
+.m-line1{font-size:var(--t-lg);margin:var(--s1) 0 var(--s3)}
+.m-line2{color:var(--ink-2);font-size:var(--t-sm);margin-top:var(--s2)}
+.m-group{display:grid;gap:var(--s2);color:inherit;text-decoration:none;padding:var(--s2) 0}
+.m-group>span{display:flex;justify-content:space-between;gap:var(--s3);font-weight:600}
+.m-group>span>span{font-weight:400;font-variant-numeric:tabular-nums}
+.m-golink{display:flex;align-items:center;gap:var(--s3);color:inherit;text-decoration:none}
+.m-golink>span{flex:1;min-width:0} .m-golink svg{width:22px;height:22px;flex:none;color:var(--ink-2)}
+.m-golink small{display:block;font-size:var(--t-sm);color:var(--ink-2)}
+.m-more summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--accent);font-weight:600;font-size:var(--t-sm)}
+.m-set{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:var(--s3);align-items:center;padding:var(--s2) 0;border-top:1px solid var(--line)}
+.m-set small{display:block;color:var(--ink-2);font-size:var(--t-sm)}
+.m-sub3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
+.m-menu a{display:flex;gap:var(--s3);align-items:center;min-height:52px;color:inherit;text-decoration:none;font-weight:600}
+.m-menu li+li{border-top:1px solid var(--line)} .m-menu svg{width:22px;height:22px;color:var(--accent)}
 </style>
 </head>
 <body>
