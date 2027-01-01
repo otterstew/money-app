@@ -9,7 +9,7 @@ import { findTransferPairs } from './lib/transfers.js';
 import { budgetMonth, bucketState, monthActivity } from './lib/buckets.js';
 import { RHYTHMS, rhythmOf, rhythmGroups, glanceRow, linesReach, leftToSpend, spendByDay, samePoint } from './lib/glance.js';
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
-import { balances, byOwner, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
+import { balances, RENOVATIONS, byOwner, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
 import { projectReport, projectCurrency, upsertItem, removeItem, moveLines } from './lib/projects.js';
 import { billDates, dueAhead, setAside, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
 import { SUB_REPEATS, nextPayment, subState, subTotals, subPayments, chargedSince, findSubs, subHint, safeUrl } from './lib/subs.js';
@@ -118,7 +118,7 @@ const meter = (r, label) => `<div class="t-meter" ${r.left < 0 ? 'data-state="ov
 function monthFigures() {
   const fx = fxo(), today = todayISO(), reach = linesReach(L.txns, L.accounts);
   const b = budgetMonth({ txns: L.txns, buckets: L.buckets, allocations: L.allocations, month: ui.month, fx, ...budgetBase(L.accounts, L.txns, fx) });
-  return { fx, today, reach, b, ...rhythmGroups(b.rows), left: leftToSpend({ budget: b, today, reach }) };
+  return { fx, today, reach, b, split: spendingSplit(L.txns, L.buckets, ui.month, fx, L.projects), ...rhythmGroups(b.rows), left: leftToSpend({ budget: b, today, reach }) };
 }
 // One bucket on one line. Red, and the word, only when it is overspent.
 const glanceLine = (r) => `<li><button type="button" class="t-glance-row" data-act="open-bucket" data-id="${r.bucket.id}"><span class="t-glance-name">${esc(r.bucket.name)}${r.available < 0 ? `<small>Overspent by ${pounds(-r.available)}</small>` : ''}</span><b>${pounds(r.spent)}</b>${meter({ ...r, left: r.available }, esc(r.bucket.name))}<i>${pounds(r.had)}</i></button></li>`;
@@ -135,27 +135,29 @@ function leftPanel(f) {
   return `<section class="t-panel t-hero" data-wash="teal"><span class="t-label">${l.left < 0 ? 'Overspent' : 'Left'} for everyday spending</span><span class="t-value ${l.left < 0 ? 't-over' : ''}">${gbpStr(Math.abs(l.left))}</span><p class="m-line1">${line}</p>${meter({ spent: l.spent, had: l.had, left: l.left }, 'Flexible buckets')}<p class="m-line2">${gbpStr(l.spent + (f.b.unbucketed || 0))} spent of ${gbpStr(l.had)} in your flexible buckets${f.b.unbucketed ? `, and ${gbpStr(-f.b.unbucketed)} with no bucket yet` : ''}.${note ? ` ${note}` : ''}</p>${l.noLines ? `<div class="t-actions m-top-gap"><a class="t-btn t-btn-secondary" href="#import">${icon('upload')}Import a statement</a></div>` : ''}</section>`;
 }
 function comparePanel(f) {
-  const p = samePoint(L.txns, L.buckets, ui.month, f.fx, { today: f.today, reach: f.reach }), mon = monthWord(ui.month), prev = monthWord(addMonths(ui.month, -1));
+  const p = samePoint(L.txns, L.buckets, ui.month, f.fx, { today: f.today, reach: f.reach, projects: L.projects }), mon = monthWord(ui.month), prev = monthWord(addMonths(ui.month, -1));
   const max = Math.max(1, ...p.months.map((m) => m.value)), at = `${p.day} ${monthName(addMonths(ui.month, -1)).slice(0, 3)}`;
   const say = !p.day ? (f.left.when === 'future' ? 'This month hasn’t started.' : `No bank lines for ${mon} yet.`) : p.diff == null ? '' : Math.abs(p.diff) < 100 ? `The same as ${p.whole ? `in ${prev}` : `by ${at}`}` : `${pounds(Math.abs(p.diff))} ${p.diff > 0 ? 'more' : 'less'} than ${p.whole ? `in ${prev}` : `by ${at}`}`;
-  return `<section class="t-panel t-hero"><span class="t-label">Spent in ${mon}${p.day && !p.whole ? ' so far' : ''}</span><span class="t-value">${p.day ? gbpStr(p.value) : '–'}</span><p class="m-line1">${say}</p>
+  return `<section class="t-panel t-hero"><span class="t-label">Regular spending in ${mon}${p.day && !p.whole ? ' so far' : ''}</span><span class="t-value">${p.day ? gbpStr(p.value) : '–'}</span><p class="m-line1">${say}</p>
     ${p.day ? `<div class="t-cols">${p.months.map((m, i) => `<div class="t-col" ${i === 2 ? 'data-now' : ''}><div><span style="height:${Math.max(0, (m.value / max) * 100)}%"></span></div>${pounds(m.value)}<span class="t-small">${monthName(m.month).slice(0, 3)}</span></div>`).join('')}</div>` : ''}
-    <p class="m-line2">${p.day && !p.whole ? `Each month counted to day ${p.day}. ` : ''}Jersey living and holidays. Renovations and the gîtes are not in it.</p>
+    <p class="m-line2">${p.day && !p.whole ? `Each month counted to day ${p.day}. ` : ''}Jersey living and holidays. The gîtes are not in it.</p>
+    <a class="m-apart" href="#projects"><span>Renovations in ${mon}<small>Kept apart from the figure above</small></span><b>${gbpStr(f.split.renovations)}</b></a>
     <details class="m-more" id="pace-more"><summary>Day by day</summary><div class="m-chartbox" id="pace"></div></details></section>`;
 }
 function groupsPanel(f) {
   return `<section class="t-panel" data-wash="blue"><div class="t-panel-head"><h2>${monthWord(ui.month)}’s buckets</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#budget">All buckets</a></div>
     ${f.groups.map((g) => `<a class="m-group" href="#budget"><span>${g.name}<span>${pounds(g.spent)} of ${pounds(g.had)}</span></span>${meter(g, g.name)}</a>`).join('')}
+    ${f.renovations && (f.renovations.spent || f.renovations.had) ? `<p class="m-line2">Renovations are kept apart: <span class="t-num">${pounds(f.renovations.spent)} of ${pounds(f.renovations.had)}</span>.</p>` : ''}
     <p class="m-line2">Ready to assign: <strong class="t-num ${f.b.readyToAssign < 0 ? 't-over' : ''}">${gbpStr(f.b.readyToAssign)}</strong>. ${f.b.readyToAssign < 0 ? 'More has been given to buckets or overspent than has come in.' : 'NatWest money not yet given to a bucket.'}</p></section>`;
 }
 function overview() {
   if (!L.txns.length) return appbar('Overview') + `<section class="t-panel t-empty"><h3>Nothing here yet</h3><p>Download a statement from NatWest International or CMB (OFX, QIF or CSV) and bring it in.</p><div class="t-actions"><a class="t-btn t-btn-primary" href="#import">${icon('upload')}Import a statement</a></div></section>`;
   const f = monthFigures(), { fx, b } = f;
   const bal = balances(L.accounts, L.txns, fx);
-  const owners = byOwner(L.txns, ui.month, fx);
+  const owners = byOwner(L.txns, ui.month, fx, L.buckets, L.projects);
   const n = L.txns.filter((t) => t.status === 'review').length;
   const rate = latestRate(L.settings.rates, 'EUR');
-  const flagged = b.rows.filter((r) => rhythmOf(r.bucket) && ['over', 'under'].includes(bucketState(r))).sort((a, c) => a.available - c.available).slice(0, 6).map(glanceRow);
+  const flagged = b.rows.filter((r) => (rhythmOf(r.bucket) || r.bucket.id === RENOVATIONS) && ['over', 'under'].includes(bucketState(r))).sort((a, c) => a.available - c.available).slice(0, 6).map(glanceRow);
   const proj = L.projects.filter((p) => !p.done && !isFamily(p)).map((p) => projectReport(p, L.txns, fxo()));
   // The two banks side by side (Stewart, 25 Nov 2026): sterling at NatWest, and
   // the French accounts in pounds so the two can be read together.
@@ -168,7 +170,7 @@ function overview() {
   const held = heldForOthers(new Set(gbpCash.map((r) => r.account.id)), L.txns, L.buckets);
   // Where the month's money went (Stewart, 25 Nov 2026): Jersey living and
   // holidays make the headline; renovations and the gîtes sit beside them.
-  const split = spendingSplit(L.txns, L.buckets, ui.month, fx), mon = monthWord(ui.month);
+  const split = f.split, mon = monthWord(ui.month);
   // Money in, the other side of it (Stewart, 25 Nov 2026). The gîtes' yearly
   // figures live in the bookings app, so the Overview shows only this month.
   const inc = moneyIn(L.txns, L.accounts, L.buckets, ui.month, { ...fx, mode: 'day' });
@@ -216,7 +218,7 @@ function overview() {
     <div class="m-stack">
       <section class="t-panel" data-wash="violet"><div class="t-panel-head m-wrap"><h2>Whose spending</h2><div class="t-seg" role="group" aria-label="Joint spending"><button data-act="joint" data-v="whole" aria-pressed="${!joint}">Joint apart</button><button data-act="joint" data-v="half" aria-pressed="${joint}">Joint halved</button></div></div>
         ${Object.entries(ow).map(([k, v]) => `<div class="t-bar-row">${who(k)}<span class="t-num">${gbpStr(v)}</span><div class="t-bar"><span style="width:${(v / owMax) * 100}%;background:var(--${k})"></span></div></div>`).join('')}
-        <p class="t-xs t-faint">Household and holiday spending this month. Gîte business costs are on the France page.</p></section>
+        <p class="t-xs t-faint">Regular spending this month, holidays included. Renovations are left out. Gîte business costs are on the France page.</p></section>
       <section class="t-panel"><div class="t-panel-head"><h2>Projects</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">All projects</a></div>
         ${proj.length ? proj.map((r) => `<div class="t-bar-row"><span class="t-main-line">${esc(r.project.name)}</span><span class="t-num t-small">${gbpStr(r.paidGBP)}${r.estimate ? ` of ${gbpStr(r.estimateGBP)}` : ''}</span><div class="t-bar"><span style="width:${r.estimate ? Math.min(100, (r.paid / r.estimate) * 100) : 0}%;background:var(--${r.state === 'over' ? 'fail' : 'mark'})"></span></div></div>`).join('') + `<p class="t-xs t-faint">Paid so far against the estimate, in pounds${proj.some((r) => r.currency !== 'GBP') ? '; euro estimates at today’s rate' : ''}.</p>` : '<p class="t-muted t-small">No projects on the go.</p>'}</section>
     </div>
@@ -226,7 +228,7 @@ function overview() {
 after.overview = () => { const d = $('#pace-more'); if (!d) return; d.open = !!ui.pace; if (d.open) drawPace($('#pace')); d.addEventListener('toggle', () => { ui.pace = d.open; if (d.open) drawPace($('#pace')); }); };
 
 function drawPace(el) {
-  const fx = fxo(), p = { current: spendByDay(L.txns, L.buckets, ui.month, fx), previous: spendByDay(L.txns, L.buckets, addMonths(ui.month, -1), fx) };
+  const fx = fxo(), p = { current: spendByDay(L.txns, L.buckets, ui.month, fx, L.projects), previous: spendByDay(L.txns, L.buckets, addMonths(ui.month, -1), fx, L.projects) };
   const W = Math.max(280, el.clientWidth || 560), H = 220, pl = 52, pr = 12, pt = 12, pb = 26, days = Math.max(p.current.length, p.previous.length);
   // This month's line stops where the bank lines do.
   const reach = linesReach(L.txns, L.accounts) || '', now = monthOf(todayISO());
@@ -235,7 +237,7 @@ function drawPace(el) {
   const x = (i) => pl + (i / (days - 1)) * (W - pl - pr), y = (v) => pt + (1 - v / max) * (H - pt - pb);
   const line = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const ticks = [0, max / 2, max].map((v) => Math.round(v / 1000) * 1000);
-  el.innerHTML = `<svg class="t-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative spending by day: ${gbpStr(cur[cur.length - 1] || 0)} so far this month against ${gbpStr(p.previous[p.previous.length - 1] || 0)} last month">
+  el.innerHTML = `<svg class="t-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Regular spending by day, adding up: ${gbpStr(cur[cur.length - 1] || 0)} so far this month against ${gbpStr(p.previous[p.previous.length - 1] || 0)} last month">
     ${ticks.map((t) => `<line class="t-grid-line" x1="${pl}" x2="${W - pr}" y1="${y(t)}" y2="${y(t)}"/><text class="t-axis" x="${pl - 6}" y="${y(t) + 4}" text-anchor="end">£${Math.round(t / 100).toLocaleString('en-GB')}</text>`).join('')}
     ${[1, 8, 15, 22, days].map((d) => `<text class="t-axis" x="${x(d - 1)}" y="${H - 6}" text-anchor="middle">${d}</text>`).join('')}
     <path d="${line(p.previous)}" fill="none" stroke="var(--ink-3)" stroke-width="2" stroke-dasharray="4 4"/>
@@ -297,13 +299,13 @@ function review() {
 // Every bucket on one line, in three groups by how its money goes out. "Set
 // amounts" swaps the lines for boxes to type in, for the start of a month.
 function budget() {
-  const f = monthFigures(), { b, groups, notOurs } = f, mon = monthWord(ui.month), shown = notOurs ? [...groups, notOurs] : groups;
-  const WASH = { fixed: 'data-wash="blue"', flexible: 'data-wash="teal"', now: 'data-wash="violet"', other: '' };
+  const f = monthFigures(), { b, groups, renovations, notOurs } = f, mon = monthWord(ui.month), shown = [...groups, renovations, notOurs].filter(Boolean);
+  const WASH = { fixed: 'data-wash="blue"', flexible: 'data-wash="teal"', now: 'data-wash="violet"', reno: 'data-wash="sand"', other: '' };
   const head = appbar('Buckets', monthNav()) + `
   <div class="t-grid t-3">
     <section class="t-panel t-hero"><span class="t-label">Ready to assign</span><span class="t-value ${b.readyToAssign < 0 ? 't-over' : ''}">${gbpStr(b.readyToAssign)}</span><span class="t-sub">NatWest money only. The French accounts count once money moves to NatWest.</span></section>
     <section class="t-panel t-stat"><span class="t-small t-muted">Put in buckets</span><span class="t-value">${gbpStr(b.assigned)}</span><span class="t-small t-muted">Income ${gbpStr(b.income)}</span></section>
-    <section class="t-panel t-stat"><span class="t-small t-muted">Spent</span><span class="t-value">${gbpStr(-b.spent)}</span><span class="t-small ${b.overspent.length ? 't-over' : 't-muted'}">${b.overspent.length ? `${b.overspent.length} bucket${b.overspent.length === 1 ? '' : 's'} overspent` : 'Nothing overspent'}</span></section>
+    <section class="t-panel t-stat"><span class="t-small t-muted">Regular spending</span><span class="t-value">${gbpStr(f.regular)}</span>${renovations?.spent ? `<span class="t-small t-muted">Renovations apart: ${gbpStr(renovations.spent)}</span>` : ''}<span class="t-small ${b.overspent.length ? 't-over' : 't-muted'}">${b.overspent.length ? `${b.overspent.length} bucket${b.overspent.length === 1 ? '' : 's'} overspent` : 'Nothing overspent'}</span></section>
   </div>
   <div class="t-actions m-top-gap">${ui.setting ? `<button class="t-btn t-btn-primary" data-act="amounts-done">${icon('check')}Done</button><button class="t-btn t-btn-secondary" data-act="copy-last">Same as last month</button>` : `<button class="t-btn t-btn-primary" data-act="set-amounts">Set ${mon}’s amounts</button><button class="t-btn t-btn-secondary" data-act="add-bucket">${icon('plus')}Add a bucket</button>`}</div>`;
   const foot = `<p class="t-xs t-faint m-top-gap">All in pounds. Euro spending during France holidays is converted at ${L.settings.fxMode === 'today' ? 'today’s rate' : 'the rate on each day'}. Gîte business spending is not in these buckets.</p>`;
@@ -321,7 +323,7 @@ function budget() {
       ${quiet.length ? `<details class="m-more"><summary>${quiet.length} not used in ${mon}</summary><ul class="t-glance">${quiet.map(glanceLine).join('')}</ul></details>` : ''}</section>`;
   };
   const [fixed, flex, now] = groups, has = (g) => g && g.rows.length;
-  return head + `<div class="m-cols m-top-gap"><div class="m-stack">${has(flex) ? panel(flex) : ''}</div><div class="m-stack">${[fixed, now, notOurs].filter(has).map(panel).join('')}</div></div>${foot}`;
+  return head + `<div class="m-cols m-top-gap"><div class="m-stack">${has(flex) ? panel(flex) : ''}</div><div class="m-stack">${[fixed, now, renovations, notOurs].filter(has).map(panel).join('')}</div></div>${foot}`;
 }
 function openBucket(id) {
   const f = monthFigures(), row = f.b.rows.find((r) => r.bucket.id === id); if (!row) return;
