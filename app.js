@@ -11,8 +11,9 @@ import { RHYTHMS, rhythmOf, rhythmGroups, glanceRow, linesReach, leftToSpend, sp
 import { matchReceipt, splitsFromReceipt, receiptCheck } from './lib/receipts.js';
 import { balances, RENOVATIONS, byOwner, spendByBucket, businessByMonth, budgetBase, heldForOthers, spendingSplit, moneyIn } from './lib/summary.js';
 import { projectReport, projectCurrency, upsertItem, removeItem, moveLines } from './lib/projects.js';
-import { billDates, dueAhead, setAside, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
+import { billDates, dueAhead, setAside, splitBills, billsSeen, REPEATS, REPEAT_NAMES } from './lib/bills.js';
 import { SUB_REPEATS, nextPayment, subState, subTotals, subPayments, chargedSince, findSubs, subHint, safeUrl } from './lib/subs.js';
+import { pots, EVERY } from './lib/pots.js';
 import { PEOPLE, SCOPES } from './lib/seed.js';
 import * as store from './lib/store.js';
 
@@ -32,6 +33,7 @@ const P = {
   review: 'M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9',
   budget: 'M4 7h16M4 12h16M4 17h10M18 15v6M15 18h6',
   list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  pots: 'M4 9h16M6 9l1 11h10l1-11M8 9V6a4 4 0 0 1 8 0v3',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   upload: 'M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
   receipt: 'M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4',
@@ -73,7 +75,7 @@ async function commit(changes, msg, undo) {
 
 // ---------- navigation ----------
 const VIEWS = [
-  ['overview', 'Overview', 'home'], ['review', 'To review', 'review'], ['budget', 'Buckets', 'budget'], ['txns', 'Transactions', 'list'],
+  ['overview', 'Overview', 'home'], ['pots', 'Pots', 'pots'], ['review', 'To review', 'review'], ['budget', 'Buckets', 'budget'], ['txns', 'Transactions', 'list'],
   ['import', 'Import', 'upload'], ['receipts', 'Receipts', 'receipt'], ['projects', 'Projects', 'tool'], ['bills', 'Bills', 'calendar'], ['subs', 'Subscriptions', 'repeat'], ['family', 'Family', 'family'], ['france', 'France', 'france'], ['settings', 'Settings', 'settings'],
 ];
 const PHONE = ['overview', 'review', 'budget', 'txns', 'more'];
@@ -81,7 +83,7 @@ function nav() {
   const n = L.txns.filter((t) => t.status === 'review').length;
   const badge = (id) => (id === 'review' && n ? `<span class="t-badge" aria-label="${n} to review">${n > 99 ? '99+' : n}</span>` : '');
   $('#rail').innerHTML = `<div class="t-brand">Money</div>` + VIEWS.map(([id, l, i]) => `<a href="#${id}" ${ui.view === id ? 'aria-current="page"' : ''}>${icon(i)}${l}${badge(id)}</a>`).join('');
-  const moreOn = ['import', 'receipts', 'projects', 'bills', 'subs', 'family', 'france', 'settings', 'more'].includes(ui.view);
+  const moreOn = ['pots', 'import', 'receipts', 'projects', 'bills', 'subs', 'family', 'france', 'settings', 'more'].includes(ui.view);
   $('#tabs').innerHTML = PHONE.map((id) => {
     const v = VIEWS.find((x) => x[0] === id) || ['more', 'More', 'more'];
     const cur = id === 'more' ? moreOn : ui.view === id;
@@ -92,7 +94,7 @@ window.addEventListener('hashchange', () => { ui.view = location.hash.slice(1) |
 
 function render() {
   nav();
-  const v = { overview, review, budget, txns, import: importView, receipts, projects, bills, subs, family, france, settings, more }[ui.view] || overview;
+  const v = { overview, pots: potsView, review, budget, txns, import: importView, receipts, projects, bills, subs, family, france, settings, more }[ui.view] || overview;
   $('#main').innerHTML = v();
   after[ui.view]?.();
 }
@@ -179,6 +181,7 @@ function overview() {
   const ow = joint ? { stewart: owners.stewart + owners.joint / 2, trisha: owners.trisha + owners.joint / 2 } : owners;
   const owMax = Math.max(1, ...Object.values(ow));
   return appbar('Overview', monthNav()) + `
+  ${ui.month === f.today.slice(0, 7) ? potsPanel() : ''}
   <div class="m-cols">
     <div class="m-stack">
       ${leftPanel(f)}
@@ -224,6 +227,117 @@ function overview() {
     </div>
   </div>`;
 }
+// ---------- three pots (1 Jan 2027) ----------
+// What each pot holds, what it is for and whether it is enough (Stewart). The
+// figures are lib/pots.js; they are always as of now, whatever month is shown.
+const potFigures = () => pots(L, { today: todayISO(), fx: { ...fxo(), mode: 'today' } });
+const joinWords = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
+const eurShown = (m) => (L.settings.show === 'gbp' ? gbpStr(toGBP(m, 'EUR', fxo())) : fmt(m, 'EUR'));
+const stepName = (s, short) => (s.kind === 'work' ? `${s.name || s.project.name}${short && s.name ? ' of the work' : ''}` : s.kind === 'bills' ? (short ? 'the bills' : 'French bills') : short ? 'repairs and trips' : 'Repairs, supplies and trips');
+const potTag = (ok, yes, no) => `<span class="t-tag ${ok ? 't-ok' : 't-warn'}">${ok ? yes : no}</span>`;
+function franceSay(f) {
+  const due = f.steps.filter((s) => s.kind !== 'other'), broke = due.find((s) => s.after < 0), met = broke ? due.slice(0, due.indexOf(broke)) : due;
+  if (!due.length) return { ok: true, tag: 'Nothing due', text: 'No French work or bills to cover yet.' };
+  const names = joinWords(met.map((s) => stepName(s, true)));
+  if (!broke) return { ok: true, tag: 'Enough', text: `Covers ${names}, with ${eurShown(met.at(-1).after)} over.` };
+  return { ok: false, tag: met.length ? 'Not enough for all' : 'Not enough', text: met.length ? `Covers ${names}. ${eurShown(-broke.after)} short once ${stepName(broke, true)} is added.` : `${eurShown(-broke.after)} short of ${stepName(broke, true)}.` };
+}
+function householdSay(h) {
+  if (!h.income.length) return { ok: false, tag: 'Income not set', text: 'Add the money that comes in, to see if it covers the month.' };
+  if (!h.budgetMonth) return { ok: false, tag: 'No amounts set', text: 'Give your buckets amounts, to see if the income covers them.' };
+  const wait = joinWords(h.waiting.map((i) => esc(i.source.name)));
+  if (h.gap >= 0) return h.gapWithout < 0 ? { ok: false, tag: `Depends on ${wait}`, text: `${gbpStr(h.gap)} a month over, once “${wait}” arrives. Until then, ${gbpStr(-h.gapWithout)} a month short.` } : { ok: true, tag: 'Covered', text: `Income covers the month’s budget, with ${gbpStr(h.gap)} over.` };
+  return { ok: false, tag: 'Short', text: `${gbpStr(-h.gap)} a month short. The gap comes out of renovations.` };
+}
+function renoSay(r) {
+  if (!r.need) return { ok: true, tag: 'No estimates', text: 'No estimates left to pay. Add them on Projects to see if this is enough.' };
+  if (r.now >= 0) return { ok: true, tag: 'Enough', text: `Covers every estimate so far, with ${gbpStr(r.now)} over.` };
+  if (r.toCome && r.later >= 0) return { ok: false, tag: 'Needs the loan', text: `${gbpStr(-r.now)} short today. Once the rest of the loan is here, ${gbpStr(r.later)} over.` };
+  return { ok: false, tag: 'Short', text: `${gbpStr(-(r.toCome ? r.later : r.now))} short of the estimates${r.toCome ? ', even with the rest of the loan' : ''}.` };
+}
+const POTS = (p) => [['france', 'France', 'blue', p.france.gbp, franceSay(p.france)], ['household', 'Household', 'teal', p.household.holds, householdSay(p.household)], ['renovations', 'Renovations', 'sand', p.renovations.holds, renoSay(p.renovations)]];
+const potsBar = (p) => { const t = POTS(p).map((x) => Math.max(0, x[3])), all = Math.max(1, t.reduce((a, b) => a + b, 0)); return `<div class="m-potbar" role="img" aria-label="${POTS(p).map((x) => `${x[1]} ${pounds(x[3])}`).join(', ')}">${POTS(p).map((x, i) => `<span style="width:${(t[i] / all) * 100}%;background:var(--${x[2]})"></span>`).join('')}</div>`; };
+function potsPanel() {
+  const p = potFigures();
+  return `<section class="t-panel m-potsum"><div class="t-panel-head"><h2>Your three pots</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#pots">See each pot</a></div>${potsBar(p)}
+    <div class="m-potkeys">${POTS(p).map(([, name, hue, v, say]) => `<a href="#pots" class="m-potkey"><i style="background:var(--${hue})"></i><span><strong>${name}</strong><small>${say.text}</small></span><b>${pounds(v)}</b></a>`).join('')}</div></section>`;
+}
+const potRow = (name, meta, value, x = '') => `<li class="t-row ${x ? 't-clickable' : ''}" ${x}><div><div class="t-main-line m-wrapline">${name}</div>${meta ? `<div class="t-meta">${meta}</div>` : ''}</div>${value}</li>`;
+const plain = (m) => `<span class="t-num">${gbpStr(m)}</span>`;
+function potsView() {
+  const p = potFigures(), f = p.france, h = p.household, r = p.renovations, [fs, hs, rs] = [franceSay(f), householdSay(h), renoSay(r)];
+  const head = (title, wash, value, under, what, say) => `<section class="t-panel" data-wash="${wash}"><div class="t-hero"><div class="m-pothead"><h2>${title}</h2>${potTag(say.ok, say.tag, say.tag)}</div><span class="t-value">${value}</span>${under}<p class="t-sub">${what}</p><p class="m-line1">${say.text}</p></div>`;
+  const month = monthWord(h.budgetMonth || todayISO().slice(0, 7)), to = longDate(f.to), billNames = Object.entries(f.bills).sort((a, b) => b[1] - a[1]).map(([id]) => esc((bucket(id)?.name || id).replace(/^Gîte /, '').toLowerCase().replace('urssaf', 'URSSAF').replace('french', 'French')));
+  const meta = (s) => s.kind === 'work' ? `${s.name ? esc(s.project.name) + ' ' : ''}<span class="t-tag">${s.rough ? 'Rough figure' : 'Estimate'}</span>` : s.kind === 'bills' ? `To ${to}: ${joinWords(billNames)} <span class="t-tag">Last year’s amounts</span>` : `To ${to}. These can wait <span class="t-tag">Last year’s amounts</span>`;
+  const after = (s) => `<span class="m-after" ${s.after < 0 ? 'data-short' : ''}>${s.after < 0 ? `${eurShown(-s.after)} short` : `Leaves ${eurShown(s.after)}`}</span>`;
+  const inMeta = (i) => i.source.every === 'year' ? `${gbpStr(i.amount)} a year, spread over 12 months ${i.arrived ? `<span class="t-tag t-ok">Came ${shortDate(i.arrived.date)}</span>` : `<span class="t-tag t-warn">${todayISO().slice(0, 4)}’s not here yet</span>${i.last ? ` Last came ${longDate(i.last.date)}` : ''}`}`
+    : `${i.source.every === '4weeks' ? `${gbpStr(i.amount)} every four weeks` : EVERY[i.source.every] || ''}${i.last ? ` · last came ${longDate(i.last.date)}` : ' <span class="t-tag">Not seen in the bank lines</span>'}`;
+  return appbar('Pots', showSeg()) + `
+  <section class="t-panel t-hero"><span class="t-label">All your money</span><span class="t-value">${gbpStr(p.total)}</span><p class="t-sub">As far as the bank lines reach. Loans you owe aren’t taken off.</p>${potsBar(p)}
+    <p class="m-potlegend">${POTS(p).map(([, n, hue, v]) => `<span><i style="background:var(--${hue})"></i>${n} <b>${gbpStr(v)}</b></span>`).join('')}</p></section>
+  <div class="m-pots m-top-gap">
+  ${head('France', 'blue', L.settings.show === 'gbp' ? gbpStr(f.gbp) : fmt(f.holds, 'EUR'), L.settings.show === 'both' ? `<span class="t-sub">≈ ${gbpStr(f.gbp)}</span>` : '', 'Everything in the CMB accounts: for the electrics and the French bills to come.', fs)}
+    <h3 class="m-sub-h">What it has to cover</h3>
+    <ul class="t-list">${f.steps.map((s) => potRow(esc(stepName(s)), meta(s), `<span class="m-potamt">${amt(-s.amount, 'EUR')}${after(s)}</span>`)).join('') || '<li class="t-muted t-small">Nothing yet.</li>'}</ul>
+    ${f.unpriced.length ? `<p class="m-line2">Not priced, so not counted: ${f.unpriced.map(esc).join('; ')}.</p>` : ''}
+    <p class="m-line2">${f.restart ? `Bookings money usually starts again in ${monthName(f.restart).split(' ')[0]}, so this counts bills up to then.` : 'This counts a year of bills.'} They are last year’s for the same dates, after ${longDate(f.reach)}, where the French bank lines stop.</p></section>
+  ${head('Household', 'teal', gbpStr(h.holds), '', `Set aside for ${monthWord(todayISO().slice(0, 7))}’s buckets${h.ahead ? `, with ${gbpStr(h.ahead)} of income kept for the months ahead` : ''}. Your regular income pays for it.`, hs)}
+    <div class="t-panel-head m-top-gap"><h3>Comes in, a month</h3><button class="t-btn t-btn-secondary t-btn-sm" data-act="edit-income">${icon('plus')}Add</button></div>
+    <ul class="t-list">${h.income.map((i) => potRow(esc(i.source.name), inMeta(i), plain(i.perMonth), `data-act="edit-income" data-id="${i.source.id}" tabindex="0" role="button"`)).join('') || '<li class="t-muted t-small">Add each salary or regular payment that is for the household.</li>'}
+      ${h.income.length ? potRow('Comes in', '', plain(h.monthly)) : ''}</ul>
+    <h3 class="m-sub-h">Goes out, a month</h3>
+    <ul class="t-list">${potRow(h.budgetMonth ? `${month}’s buckets` : 'Buckets', `${h.isSet ? '' : 'The last month with amounts. '}Renovations left out`, plain(h.budget))}
+      ${h.principal ? potRow('Paid off your own loan', 'The interest is already in the buckets', plain(h.principal)) : ''}
+      ${potRow(h.gap < 0 ? 'Short each month' : 'Left over each month', '', `<span class="t-num m-after" ${h.gap < 0 ? 'data-short' : ''}>${gbpStr(Math.abs(h.gap))}</span>`)}</ul>
+    ${h.actual.length ? `<p class="m-line2">Regular spending was really ${joinWords(h.actual.map((a) => `${gbpStr(a.spent)} in ${monthWord(a.month)}`))}.</p>` : ''}
+    ${h.missing.length ? `<p class="m-line2">${month}’s buckets have nothing for ${joinWords(h.missing.map((m) => esc(m.bucket.name)))}. Over the last year those came to about ${pounds(h.missing.reduce((s, m) => s + m.perMonth, 0))} a month.</p>` : ''}</section>
+  ${head('Renovations', 'sand', gbpStr(r.holds), '', `The rest of the Jersey money, once the household has its share.`, rs)}
+    <h3 class="m-sub-h">What it has to cover</h3>
+    <ul class="t-list">${r.needs.map((n) => potRow(esc(n.project.name), 'Left to pay <span class="t-tag">Estimate</span>', plain(n.amount), `data-act="go-projects" tabindex="0" role="button"`)).join('') || '<li class="t-muted t-small">No estimates left to pay.</li>'}
+      ${r.need ? potRow(r.now < 0 ? 'Short today' : 'Over today', '', `<span class="t-num m-after" ${r.now < 0 ? 'data-short' : ''}>${gbpStr(Math.abs(r.now))}</span>`) : ''}</ul>
+    ${r.loans.length ? `<h3 class="m-sub-h">Still to come</h3><ul class="t-list">${r.loans.map((l) => potRow(esc(l.account.name), `${gbpStr(l.got)} of ${gbpStr(l.total)} here so far`, plain(l.toCome), `data-act="edit-loan" data-id="${l.account.id}" tabindex="0" role="button"`)).join('')}
+      ${r.need ? potRow(r.later < 0 ? 'Short once it is all here' : 'Over once it is all here', '', `<span class="t-num m-after" ${r.later < 0 ? 'data-short' : ''}>${gbpStr(Math.abs(r.later))}</span>`) : ''}</ul>` : ''}
+    ${r.unpriced.length ? `<p class="m-line2">No estimate yet, so not counted: ${r.unpriced.map(esc).join('; ')}.</p>` : ''}
+    <div class="t-actions m-top-gap"><a class="t-btn t-btn-quiet t-btn-sm" href="#projects">Projects</a>${!r.loans.length && L.accounts.some((a) => a.kind === 'loan' && !a.archived) ? `<button class="t-btn t-btn-quiet t-btn-sm" data-act="edit-loan">${icon('plus')}Add a loan still to come</button>` : ''}</div></section>
+  </div>`;
+}
+const potSettings = () => { const p = (L.settings.pots ||= {}); p.income ||= []; p.loans ||= {}; return p; };
+function savePots(msg, was) {
+  closeSheet();
+  commit({ settings: {} }, msg, () => { L.settings.pots = was; commit({ settings: {} }, 'Put back'); });
+}
+function incomeSheet(id) {
+  const s = (L.settings.pots?.income || []).find((x) => x.id === id);
+  sheet(s ? esc(s.name) : 'Add household income', `<div class="t-form">
+    <label class="t-field"><span>Name</span><input class="t-input" id="in-name" placeholder="e.g. Salary" value="${esc(s?.name || '')}"></label>
+    <label class="t-field"><span>How often</span><select class="t-select" id="in-every">${Object.entries(EVERY).map(([k, v]) => `<option value="${k}" ${s?.every === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="t-field"><span>Amount each time, in pounds</span><input class="t-input t-num" id="in-amount" inputmode="decimal" placeholder="0.00" value="${s?.amount ? (s.amount / 100).toFixed(2) : ''}"></label>
+    <label class="t-field"><span>Words on its bank line</span><input class="t-input" id="in-match" value="${esc(s?.match || '')}"><span class="t-help">With these, the latest payment’s amount is used, and a yearly one shows when it has come.</span></label>
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-income" data-id="${s?.id || ''}">${s ? 'Save' : 'Add'}</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button>${s ? `<button class="t-btn t-btn-quiet" data-act="del-income" data-id="${s.id}">${icon('trash')}Remove</button>` : ''}</div></div>`);
+}
+function saveIncome(id) {
+  const name = $('#in-name').value.trim(), amount = parseAmount($('#in-amount').value);
+  if (!name || !(amount > 0)) { toast('Enter a name and an amount.'); return; }
+  const was = structuredClone(L.settings.pots), p = potSettings(), row = { ...(p.income.find((x) => x.id === id) || {}), id: id || 'in-' + uid().slice(0, 8), name, every: $('#in-every').value, amount, match: $('#in-match').value.trim() };
+  p.income = id ? p.income.map((x) => (x.id === id ? row : x)) : [...p.income, row];
+  savePots('Income saved', was);
+}
+function dropIncome(id) { const was = structuredClone(L.settings.pots), p = potSettings(); p.income = p.income.filter((x) => x.id !== id); savePots('Income removed', was); }
+function loanSheet(id) {
+  const loans = L.accounts.filter((a) => a.kind === 'loan' && !a.archived && (id ? a.id === id : !L.settings.pots?.loans?.[a.id])), total = id && L.settings.pots?.loans?.[id];
+  sheet(id ? esc(acct(id).name) : 'A loan still to come', `<div class="t-form">
+    ${id ? '' : `<label class="t-field"><span>Loan</span><select class="t-select" id="ln-acc">${loans.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`}
+    <label class="t-field"><span>Total agreed, in pounds</span><input class="t-input t-num" id="ln-total" inputmode="decimal" placeholder="0.00" value="${total ? (total / 100).toFixed(2) : ''}"><span class="t-help">What hasn’t arrived yet counts as still to come for renovations. Leave it empty to stop counting it.</span></label>
+    <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-loan" data-id="${id || ''}">Save</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button></div></div>`);
+}
+function saveLoan(id) {
+  const raw = $('#ln-total').value.trim(), total = raw ? parseAmount(raw) : 0, acc = id || $('#ln-acc').value;
+  if (raw && !(total > 0)) { toast('That total isn’t a number.'); return; }
+  const was = structuredClone(L.settings.pots), p = potSettings();
+  if (total) p.loans[acc] = total; else delete p.loans[acc];
+  savePots('Loan saved', was);
+}
+
 // The day-by-day chart draws when it is opened: it needs its box's width.
 after.overview = () => { const d = $('#pace-more'); if (!d) return; d.open = !!ui.pace; if (d.open) drawPace($('#pace')); d.addEventListener('toggle', () => { ui.pace = d.open; if (d.open) drawPace($('#pace')); }); };
 
@@ -271,8 +385,10 @@ const projectOptions = (sel) => {
   return `<option value="">No project</option><optgroup label="Renovations">${L.projects.filter((p) => !isFamily(p)).map(opt).join('')}</optgroup><optgroup label="Family: trips and university">${L.projects.filter(isFamily).map(opt).join('')}</optgroup>`;
 };
 const whoSeg = (id, cur) => `<div class="t-seg" role="group" aria-label="Whose">${PEOPLE.map((p) => `<button data-act="who" data-id="${id}" data-v="${p.id}" aria-pressed="${cur === p.id}">${p.name}</button>`).join('')}</div>`;
+// A French account's line is the business's or a holiday's, never household.
+const FRENCH_KINDS = SCOPES.filter((s) => s.id !== 'household');
 const scopeSelect = (id, cur, acc) => acc?.scope === 'business'
-  ? `<label class="t-field"><span>Kind</span><select class="t-select" data-act="scope" data-id="${id}">${SCOPES.map((s) => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${s.name}</option>`).join('')}</select></label>` : '';
+  ? `<label class="t-field"><span>Kind</span><select class="t-select" data-act="scope" data-id="${id}">${FRENCH_KINDS.map((s) => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${s.name}</option>`).join('')}</select></label>` : '';
 
 function review() {
   const q = L.txns.filter((t) => t.status === 'review').sort((a, b) => b.date.localeCompare(a.date));
@@ -384,7 +500,7 @@ function openTxn(id) {
     <div class="t-form m-top-gap">
       <label class="t-field"><span>Payee</span><input class="t-input" data-edit="payee" value="${esc(t.payee)}"></label>
       <label class="t-field"><span>Bucket</span><select class="t-select" data-edit="bucket_id" ${splits ? 'disabled' : ''}>${bucketOptions(t.bucket_id, t.scope)}</select>${splits ? '<span class="t-help">Split below.</span>' : ''}</label>
-      ${a?.scope === 'business' ? `<label class="t-field"><span>Kind</span><select class="t-select" data-edit="scope">${SCOPES.map((s) => `<option value="${s.id}" ${s.id === t.scope ? 'selected' : ''}>${s.name}</option>`).join('')}</select></label>` : ''}
+      ${a?.scope === 'business' ? `<label class="t-field"><span>Kind</span><select class="t-select" data-edit="scope">${FRENCH_KINDS.map((s) => `<option value="${s.id}" ${s.id === t.scope ? 'selected' : ''}>${s.name}</option>`).join('')}</select></label>` : ''}
       <label class="t-field"><span>Project</span><select class="t-select" data-edit="project_id">${projectOptions(t.project_id)}</select></label>
       <div class="t-field"><span>Whose</span><div class="t-seg" role="group">${PEOPLE.map((p) => `<button data-edit-who="${p.id}" aria-pressed="${t.owner === p.id}">${p.name}</button>`).join('')}</div></div>
       <label class="t-field"><span>Note</span><textarea class="t-textarea" data-edit="note">${esc(t.note)}</textarea></label>
@@ -618,7 +734,7 @@ function projectPanel(r) {
     <div class="m-split"><div class="t-stat"><span class="t-small t-muted">Estimate</span><span class="t-value">${r.estimate ? pStr(r.estimate) : '–'}</span>${r.estimate ? under(r.estimateGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">Paid</span><span class="t-value">${pStr(r.paid)}</span>${r.paid ? under(r.paidGBP) : ''}</div><div class="t-stat"><span class="t-small t-muted">${leftLabel}</span><span class="t-value ${r.state === 'over' ? 't-over' : ''}">${r.estimate ? pStr(Math.abs(r.left)) : '–'}</span></div></div>
     ${r.estimate ? `<div class="t-meter m-top-gap" data-state="${r.state}" role="img" aria-label="${Math.round((r.share || 0) * 100)}% of the estimate paid"><span style="width:${Math.min(100, (r.share || 0) * 100)}%"></span></div>` : p.done ? '' : `<div class="t-notice m-top-gap">${icon('info')}<span>No estimate yet. “Add an item” for each thing it needs and what you think it will cost.</span></div>`}
     ${items.length ? `<div class="t-table-wrap m-top-gap"><table class="t-table"><thead><tr><th>Item</th><th class="t-r">Estimate</th><th class="t-r">Paid</th><th class="t-r">Left</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr class="m-item-row" data-act="edit-item" data-id="${p.id}" data-item="${x.item.id}" tabindex="0" title="Change or remove this item"><td>${esc(x.item.name)}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? pStr(x.estimate) : '–'}</td><td class="t-r t-num">${pStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${pStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
+      ${r.rows.map((x) => `<tr class="m-item-row" data-act="edit-item" data-id="${p.id}" data-item="${x.item.id}" tabindex="0" title="Change or remove this item"><td>${esc(x.item.name)}${x.item.rough ? ' <span class="t-tag">Rough</span>' : ''}${x.item.note ? `<div class="t-xs t-faint">${esc(x.item.note)}</div>` : ''}</td><td class="t-r t-num">${x.estimate ? pStr(x.estimate) : '–'}</td><td class="t-r t-num">${pStr(x.paid)}</td><td class="t-r">${x.estimate ? `<span class="t-avail" data-state="${x.over ? 'over' : 'ok'}">${x.over ? 'Over ' : ''}${pStr(Math.abs(x.left))}</span>` : '–'}</td></tr>`).join('')}
       ${r.unplanned ? `<tr class="m-item-row" data-act="move-lines" data-id="${p.id}" data-from="" tabindex="0" title="Put these payments under an item"><td>Not linked to an item<div class="t-xs t-faint">Tap to put them under an item, or a new one.</div></td><td class="t-r t-num">–</td><td class="t-r t-num">${pStr(r.unplanned)}</td><td class="t-r">–</td></tr>` : ''}
     </tbody><tfoot><tr><td>Total</td><td class="t-r t-num">${pStr(r.estimate)}</td><td class="t-r t-num">${pStr(r.paid)}</td><td class="t-r t-num">${r.estimate ? (r.left < 0 ? 'Over ' : '') + pStr(Math.abs(r.left)) : '–'}</td></tr></tfoot></table></div>` : ''}
     <details class="m-top-gap" ${r.lines.length && r.lines.length <= 6 ? 'open' : ''}><summary class="t-small"><strong>Payments (${r.lines.length})</strong></summary>
@@ -661,6 +777,7 @@ function itemSheet(pid, iid) {
     <label class="t-field"><span>What it is</span><input class="t-input" id="it-name" placeholder="e.g. Units and worktop" value="${esc(it?.name || '')}"></label>
     <label class="t-field"><span>Estimate, in ${cur === 'GBP' ? 'pounds' : 'euros'}</span><input class="t-input t-num" id="it-est" inputmode="decimal" placeholder="0.00" value="${it?.estimate ? (it.estimate / 100).toFixed(2) : ''}"><span class="t-help">Leave it empty if you don’t know yet.</span></label>
     <label class="t-field"><span>Note</span><input class="t-input" id="it-note" value="${esc(it?.note || '')}"></label>
+    <label class="t-check"><input type="checkbox" id="it-rough" ${it?.rough ? 'checked' : ''}><span>A rough figure, not a quote yet</span></label>
     <div class="t-actions"><button class="t-btn t-btn-primary" data-act="save-item" data-id="${pid}" data-item="${iid || ''}">${it ? 'Save' : 'Add'}</button><button class="t-btn t-btn-secondary" data-act="close">Cancel</button>
       ${linked ? `<button class="t-btn t-btn-quiet" data-act="move-lines" data-id="${pid}" data-from="${iid}">Move its ${linked} payment${linked === 1 ? '' : 's'}</button>` : ''}
       ${it ? `<button class="t-btn t-btn-quiet" data-act="del-item" data-id="${pid}" data-item="${iid}" data-linked="${linked}">${icon('trash')}Remove</button>` : ''}</div></div>`);
@@ -711,7 +828,7 @@ function saveItem(pid, iid) {
   const raw = $('#it-est').value.trim(), est = raw ? parseAmount(raw) : 0;
   if (raw && est == null) { toast('That estimate isn’t a number.'); return; }
   const was = JSON.parse(JSON.stringify(p));
-  upsertItem(p, { id: iid || 'i-' + uid().slice(0, 8), name, estimate: est || 0, note: $('#it-note').value.trim() });
+  upsertItem(p, { id: iid || 'i-' + uid().slice(0, 8), name, estimate: est || 0, note: $('#it-note').value.trim(), rough: $('#it-rough').checked });
   closeSheet();
   commit({ projects: { upsert: [p] } }, iid ? 'Item saved' : 'Item added', () => { Object.assign(p, was); commit({ projects: { upsert: [p] } }, 'Put back'); });
 }
@@ -797,45 +914,49 @@ function dueRow(r) {
   return `<li class="t-row t-clickable" data-act="open-due" data-id="${r.bill.id}" data-due="${r.due}" tabindex="0" role="button"><div><div class="t-main-line">${esc(r.bill.name)}</div><div class="t-meta">${longDate(r.due)} · ${dueTag(r.status)}${r.paid ? ` · ${r.paid.manual ? 'marked paid' : 'paid'} ${shortDate(r.paid.date)}` : ''}</div></div>${r.amount ? amt(-r.amount, r.currency, r.paid?.date) : '<span class="t-small t-muted">Varies</span>'}</li>`;
 }
 function billsPanel() {
-  const d = dueAhead(L.bills, L.txns, todayISO(), 60, fxo());
+  const sb = splitBills(L.bills, L.accounts), d = dueAhead(sb.household, L.txns, todayISO(), 60, fxo()), f = dueAhead(sb.french, L.txns, todayISO(), 60, fxo());
   const body = !liveBills().length
     ? `<p class="t-muted t-small">No bills yet. Add the yearly ones (insurance, rates, French taxes) and they show here before they are due.</p>`
     : d.rows.length
-      ? `<p class="t-small">Hold back <strong class="t-num">${gbpStr(d.gbp)}</strong> for ${d.rows.length} bill${d.rows.length === 1 ? '' : 's'}${d.missingRate ? ' (euro bills left out: no rate yet)' : ''}.</p><ul class="t-list">${d.rows.slice(0, 6).map(dueRow).join('')}</ul>${d.rows.length > 6 ? `<p class="t-xs t-faint">And ${d.rows.length - 6} more on the Bills page.</p>` : ''}`
+      ? `<p class="t-small">Hold back <strong class="t-num">${gbpStr(d.gbp)}</strong> for ${d.rows.length} bill${d.rows.length === 1 ? '' : 's'}${d.missingRate ? ' (some left out: no rate yet)' : ''}.</p><ul class="t-list">${d.rows.slice(0, 6).map(dueRow).join('')}</ul>${d.rows.length > 6 ? `<p class="t-xs t-faint">And ${d.rows.length - 6} more on the Bills page.</p>` : ''}`
       : '<p class="t-muted t-small">Nothing due in the next 60 days.</p>';
-  return `<section class="t-panel" data-wash="sand"><div class="t-panel-head"><h2>Bills due in the next 60 days</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#bills">All bills</a></div>${body}</section>`;
+  return `<section class="t-panel" data-wash="sand"><div class="t-panel-head"><h2>Bills due in the next 60 days</h2><a class="t-btn t-btn-quiet t-btn-sm" href="#bills">All bills</a></div>${body}${f.rows.length ? `<a class="m-apart" href="#bills"><span>French bills<small>${f.rows.length} due, paid from the gîtes’ money</small></span><b>${gbpStr(f.gbp)}</b></a>` : ''}</section>`;
 }
 function bills() {
   const today = todayISO(), y = ui.year, fx = fxo(), live = liveBills();
   const head = appbar('Bills', `<div class="m-month"><button class="t-icon-btn" data-act="year" data-d="-1" aria-label="Previous year">${icon('left')}</button><strong>${y}</strong><button class="t-icon-btn" data-act="year" data-d="1" aria-label="Next year">${icon('right')}</button></div>`);
   if (!live.length) return head + `<section class="t-panel t-empty"><h3>No bills yet</h3><p>Add the big ones that come round each year: insurance, the parish rates, French property tax, URSSAF, yearly subscriptions. Give each the words its bank line carries, and it shows as paid when the statement comes in.</p><div class="t-actions"><button class="t-btn t-btn-primary" data-act="new-bill">${icon('plus')}Add a bill</button></div></section>`;
   const rows = billDates(L.bills, L.txns, { from: `${y}-01-01`, to: `${y}-12-31`, today });
-  const ahead = dueAhead(L.bills, L.txns, today, 60, fx), aside = setAside(L.bills, fx);
+  const sb = splitBills(L.bills, L.accounts), frenchIds = new Set(sb.french.map((b) => b.id)), isFrench = (r) => frenchIds.has(r.bill.id);
+  const ahead = dueAhead(sb.household, L.txns, today, 60, fx), aside = setAside(sb.household, fx);
+  const aheadF = dueAhead(sb.french, L.txns, today, 60, fx), asideF = setAside(sb.french, fx);
+  const apart = (v) => (sb.french.some((b) => !b.archived) ? `<span class="t-small t-muted">French bills apart: ${gbpStr(v)}</span>` : '');
   const g = (r) => (r.currency === 'GBP' ? r.amount : toGBP(r.amount, r.currency, { ...fx, mode: 'day', date: r.paid?.date || r.due }) || 0);
-  const paidYear = rows.filter((r) => r.status === 'paid').reduce((s, r) => s + g(r), 0);
-  const leftYear = rows.filter((r) => ['overdue', 'soon', 'upcoming'].includes(r.status)).reduce((s, r) => s + g(r), 0);
+  const paid = rows.filter((r) => r.status === 'paid'), paidYear = paid.filter((r) => !isFrench(r)).reduce((s, r) => s + g(r), 0), paidF = paid.filter(isFrench).reduce((s, r) => s + g(r), 0);
+  const leftYear = rows.filter((r) => !isFrench(r) && ['overdue', 'soon', 'upcoming'].includes(r.status)).reduce((s, r) => s + g(r), 0);
   const nowMonth = today.slice(0, 7);
   const months = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`).map((m) => {
-    const rs = rows.filter((r) => r.due.startsWith(m)), tot = rs.reduce((s, r) => s + g(r), 0);
-    return `<section class="m-cal-month" ${m === nowMonth ? 'aria-current="date"' : ''}><div class="m-cal-head"><h3>${monthName(m).split(' ')[0]}</h3>${tot ? `<span class="t-num t-small">${gbpStr(tot)}</span>` : ''}</div>
+    const rs = rows.filter((r) => r.due.startsWith(m)), tot = rs.filter((r) => !isFrench(r)).reduce((s, r) => s + g(r), 0), totF = rs.filter(isFrench).reduce((s, r) => s + g(r), 0);
+    return `<section class="m-cal-month" ${m === nowMonth ? 'aria-current="date"' : ''}><div class="m-cal-head"><h3>${monthName(m).split(' ')[0]}</h3>${tot ? `<span class="t-num t-small">${gbpStr(tot)}</span>` : ''}</div>${totF ? `<p class="t-xs t-faint">French bills apart: <span class="t-num">${gbpStr(totF)}</span></p>` : ''}
       ${rs.length ? `<ul class="m-cal-list">${rs.map((r) => `<li class="m-cal-bill" data-state="${r.status}" data-act="open-due" data-id="${r.bill.id}" data-due="${r.due}" tabindex="0" role="button" aria-label="${esc(r.bill.name)}, ${longDate(r.due)}, ${DUE_STATE[r.status][0]}"><span class="m-cal-day t-num">${+r.due.slice(8)}</span><span class="m-cal-name">${esc(r.bill.name)}<span class="t-xs t-faint">${DUE_STATE[r.status][0]}${r.paid ? ' ' + shortDate(r.paid.date) : ''}</span></span><span class="t-num t-small">${r.amount ? fmt(r.amount, r.currency) : '–'}</span></li>`).join('')}</ul>` : '<p class="t-xs t-faint">Nothing due.</p>'}</section>`;
   }).join('');
   const sorted = [...live].sort((a, b) => a.name.localeCompare(b.name));
   const next = (b) => billDates([b], L.txns, { from: today, to: `${+today.slice(0, 4) + 2}-12-31`, today }).find((r) => r.status !== 'paid' && r.status !== 'skipped');
+  const table = (title, bs) => { const own = sorted.filter((b) => bs.includes(b)); return own.length ? `<section class="t-panel m-top-gap"><div class="t-panel-head"><h2>${title}</h2></div>
+    <div class="t-table-wrap"><table class="t-table"><thead><tr><th>Bill</th><th>Repeats</th><th>Next due</th><th class="t-r">Amount</th><th class="t-r">Each month</th></tr></thead><tbody>
+    ${own.map((b) => { const n = next(b); const per = b.amount ? Math.round(b.amount / (REPEATS[b.repeat] || 12)) : 0; return `<tr class="m-item-row" data-act="edit-bill" data-id="${b.id}" tabindex="0" title="Change this bill"><td>${esc(b.name)}<div class="t-xs t-faint">${esc([bucket(b.bucket_id)?.name, b.account_id && acct(b.account_id)?.name].filter(Boolean).join(' · '))}</div></td><td>${REPEAT_NAMES[b.repeat] || 'Every year'}</td><td>${n ? longDate(n.due) : '–'}</td><td class="t-r">${b.amount ? amt(-b.amount, b.currency) : 'Varies'}</td><td class="t-r">${per ? amt(-per, b.currency) : '–'}</td></tr>`; }).join('')}
+    </tbody></table></div></section>` : ''; };
   return head + `
   <div class="t-grid t-3">
-    <section class="t-panel t-hero" data-wash="teal"><span class="t-label">Due in the next 60 days</span><span class="t-value">${gbpStr(ahead.gbp)}</span><span class="t-sub">${ahead.rows.length} bill${ahead.rows.length === 1 ? '' : 's'} still to pay, in pounds at today’s rate${ahead.rows.some((r) => r.status === 'overdue') ? ', including some whose date has passed with no payment seen' : ''}.</span></section>
-    <section class="t-panel t-stat" data-wash="blue"><span class="t-small t-muted">Put aside each month</span><span class="t-value">${gbpStr(aside.total)}</span><span class="t-xs t-faint">Every bill spread over the months between its dates.</span></section>
-    <section class="t-panel t-stat" data-wash="sand"><span class="t-small t-muted">Paid in ${y}</span><span class="t-value">${gbpStr(paidYear)}</span><span class="t-xs t-faint">${leftYear ? `${gbpStr(leftYear)} still to come or not seen paid.` : 'Nothing left this year.'}</span></section>
+    <section class="t-panel t-hero" data-wash="teal"><span class="t-label">Due in the next 60 days</span><span class="t-value">${gbpStr(ahead.gbp)}</span><span class="t-sub">${ahead.rows.length} bill${ahead.rows.length === 1 ? '' : 's'} still to pay, in pounds at today’s rate${ahead.rows.some((r) => r.status === 'overdue') ? ', including some whose date has passed with no payment seen' : ''}.</span>${apart(aheadF.gbp)}</section>
+    <section class="t-panel t-stat" data-wash="blue"><span class="t-small t-muted">Put aside each month</span><span class="t-value">${gbpStr(aside.total)}</span><span class="t-xs t-faint">Every household bill spread over the months between its dates.</span>${apart(asideF.total)}</section>
+    <section class="t-panel t-stat" data-wash="sand"><span class="t-small t-muted">Paid in ${y}</span><span class="t-value">${gbpStr(paidYear)}</span><span class="t-xs t-faint">${leftYear ? `${gbpStr(leftYear)} still to come or not seen paid.` : 'Nothing left this year.'}</span>${apart(paidF)}</section>
   </div>
   <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>Month by month</h2><button class="t-btn t-btn-primary t-btn-sm" data-act="new-bill">${icon('plus')}Add a bill</button></div>
     <p class="m-cal-key t-xs">${['paid', 'soon', 'overdue', 'upcoming'].map((s) => `<span class="m-cal-bill" data-state="${s}"><span class="m-cal-day"></span>${DUE_STATE[s][0]}</span>`).join('')}</p>
     <div class="m-cal">${months}</div>
-    <p class="t-xs t-faint m-top-gap">Tap a bill to see the payment that paid it, or to mark it paid by hand. A bill shows as paid when a bank line with its words and about its amount comes in up to six weeks either side of a yearly date (three weeks for quarterly, nine days for monthly). Month totals in pounds; euro bills at the rate on the day.</p></section>
-  <section class="t-panel m-top-gap"><div class="t-panel-head"><h2>All bills</h2></div>
-    <div class="t-table-wrap"><table class="t-table"><thead><tr><th>Bill</th><th>Repeats</th><th>Next due</th><th class="t-r">Amount</th><th class="t-r">Each month</th></tr></thead><tbody>
-    ${sorted.map((b) => { const n = next(b); const per = b.amount ? Math.round(b.amount / (REPEATS[b.repeat] || 12)) : 0; return `<tr class="m-item-row" data-act="edit-bill" data-id="${b.id}" tabindex="0" title="Change this bill"><td>${esc(b.name)}<div class="t-xs t-faint">${esc([bucket(b.bucket_id)?.name, b.account_id && acct(b.account_id)?.name].filter(Boolean).join(' · '))}</div></td><td>${REPEAT_NAMES[b.repeat] || 'Every year'}</td><td>${n ? longDate(n.due) : '–'}</td><td class="t-r">${b.amount ? amt(-b.amount, b.currency) : 'Varies'}</td><td class="t-r">${per ? amt(-per, b.currency) : '–'}</td></tr>`; }).join('')}
-    </tbody></table></div></section>`;
+    <p class="t-xs t-faint m-top-gap">Tap a bill to see the payment that paid it, or to mark it paid by hand. A bill shows as paid when a bank line with its words and about its amount comes in up to six weeks either side of a yearly date (three weeks for quarterly, nine days for monthly). Month totals in pounds are the household’s; French bills are paid from the gîtes’ money and shown apart, at the rate on the day.</p></section>
+  ${table('Household bills', sb.household)}${table('French bills', sb.french)}`;
 }
 function billBucketOptions(sel) {
   const groups = {};
@@ -1059,6 +1180,12 @@ document.addEventListener('click', (e) => {
     case 'add-split': { const t = L.txns.find((x) => x.id === $('[data-act=save-txn]').dataset.id); $('#splits').insertAdjacentHTML('beforeend', splitRow({}, $('#splits').children.length, t)); break; }
     case 'add-rline': $('#rlines').insertAdjacentHTML('beforeend', splitRow({}, $('#rlines').children.length, { scope: 'household' })); break;
     case 'close': closeSheet(); break;
+    case 'edit-income': incomeSheet(id); break;
+    case 'save-income': saveIncome(id); break;
+    case 'del-income': dropIncome(id); break;
+    case 'edit-loan': loanSheet(id); break;
+    case 'save-loan': saveLoan(id); break;
+    case 'go-projects': location.hash = 'projects'; break;
     case 'filter-bucket': ui.bucket = id; ui.q = ''; ui.acc = ''; ui.reviewOnly = false; closeSheet(); break;
     case 'do-import': doImport(+el.dataset.i); break;
     case 'drop-pend': ui.pending.splice(+el.dataset.i, 1); render(); break;
